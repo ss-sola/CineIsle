@@ -22,10 +22,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: apple-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: '${{ matrix.platform }}'
@@ -34,10 +30,14 @@ jobs:
       matrix:
         include:
           - platform: macOS
-            runner: macos-15
+            # Avoid competing with the iPhone job for arm64 capacity.
+            runner: macos-26-intel
           - platform: iOS
             runner: macos-latest
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: apple-${{ matrix.platform }}-${{ github.ref }}
+      cancel-in-progress: true
     timeout-minutes: 45
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
@@ -51,19 +51,25 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Prepare Flutter 3.50.4 for Apple silicon
+      - name: Prepare Flutter 3.50.4
         run: |
           set -euo pipefail
-          if [ -d /Applications/Xcode_26.3.app/Contents/Developer ] && [[ "$(xcodebuild -version)" = "Xcode 16"* ]]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          fi
           xcodebuild -version
-          test "$(uname -m)" = arm64
+          case "$(uname -m)" in
+            arm64)
+              sdk=flutter_macos_arm64_3.50.4-stable.zip
+              sha=1a2b7f8d79929ac65234d9e779f88be6f7ef94b1244abd694637c371ed72f8ed
+              ;;
+            x86_64)
+              sdk=flutter_macos_3.50.4-stable.zip
+              sha=e8bda45ddb055a6358e5d466f98390a713e52de3703980fd248e9660be03a539
+              ;;
+            *) echo "Unsupported architecture"; exit 1 ;;
+          esac
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 --retry-all-errors \
-            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.4-stable.zip -o flutter.zip
-          echo '1a2b7f8d79929ac65234d9e779f88be6f7ef94b1244abd694637c371ed72f8ed  flutter.zip' | shasum -a 256 -c -
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$sdk" -o flutter.zip
+          echo "$sha  flutter.zip" | shasum -a 256 -c -
           ditto -x -k flutter.zip "$RUNNER_TEMP"
           rm -f flutter.zip
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
@@ -93,6 +99,7 @@ jobs:
         id: ios
         run: flutter build ios --simulator --debug --no-pub
       - name: Launch in an iPhone simulator
+        timeout-minutes: 12
         if: matrix.platform == 'iOS' && steps.ios.outcome == 'success'
         run: |
           set -euo pipefail

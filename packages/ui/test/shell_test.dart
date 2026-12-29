@@ -498,6 +498,10 @@ void main() {
       expect(_id('settings-page'), findsOneWidget);
       expect(t.widget<SwitchListTile>(_id('settings-auto-next')).value, isTrue);
       expect(t.widget<SwitchListTile>(_id('settings-skip-ads')).value, isTrue);
+      final headphones = _id('settings-headphone-pause');
+      expect(t.widget<SwitchListTile>(headphones).value, isTrue);
+      await _press(t, headphones);
+      expect(host.playbackPreferences.pauseOnHeadphoneLoss, isFalse);
       await _press(t, _id('settings-skip-ads'));
       expect(host.playbackPreferences.skipAds, isFalse);
       await _press(t, _id('settings-auto-next'));
@@ -528,6 +532,7 @@ void main() {
       );
       expect(t.widget<Slider>(slider).value, .42);
       expect(t.widget<SwitchListTile>(_id('settings-skip-ads')).value, isFalse);
+      expect(t.widget<SwitchListTile>(headphones).value, isFalse);
       await _press(t, _id('settings-restore-playback'));
       await _press(t, find.text('取消'));
       expect(host.playbackPreferences.rate, 1.5);

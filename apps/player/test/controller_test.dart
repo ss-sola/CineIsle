@@ -33,6 +33,7 @@ void main() {
         expect(app.sources, isEmpty);
         expect(app.playbackPreferences.autoNext, isTrue);
         expect(app.playbackPreferences.skipAds, isTrue);
+        expect(app.playbackPreferences.pauseOnHeadphoneLoss, isTrue);
         expect(
           app.probeParallelism,
           Platform.isAndroid || Platform.isIOS ? 2 : 3,
@@ -47,6 +48,7 @@ void main() {
               rate: 1.5,
               autoNext: false,
               skipAds: false,
+              pauseOnHeadphoneLoss: false,
               muted: true,
             ),
           );
@@ -66,6 +68,7 @@ void main() {
         expect(prefs.copyWith(muted: false).output, .37);
         expect(prefs.autoNext, isFalse);
         expect(prefs.skipAds, isFalse);
+        expect(prefs.pauseOnHeadphoneLoss, isFalse);
         expect(prefs.rate, 1.5);
         if (restored.supportsLocalProxy) expect(restored.proxyEnabled, isTrue);
         if (Platform.isWindows) {

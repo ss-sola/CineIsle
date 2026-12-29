@@ -231,7 +231,7 @@ class _PlaybackSettings extends StatelessWidget {
     if (!await _confirm(
           context,
           '恢复默认播放设置',
-          '将开启自动连播和自动跳过插播广告，恢复 1 倍速和 100% 音量，并取消静音。网络设置保持不变。',
+          '将开启自动连播、耳机断开时暂停和自动跳过插播广告，恢复 1 倍速和 100% 音量，并取消静音。网络设置保持不变。',
           accept: '恢复默认',
         ) ||
         !context.mounted)
@@ -269,6 +269,19 @@ class _PlaybackSettings extends StatelessWidget {
                 onChanged: (value) => change(prefs.copyWith(autoNext: value)),
                 title: const Text('自动连播', style: _settingLabel),
                 subtitle: const Text('本集结束后倒计时 5 秒，可取消。', style: _settingHint),
+              ),
+              const Divider(height: 18, color: _line),
+              SwitchListTile.adaptive(
+                key: const Key('settings-headphone-pause'),
+                contentPadding: EdgeInsets.zero,
+                value: prefs.pauseOnHeadphoneLoss,
+                onChanged: (value) =>
+                    change(prefs.copyWith(pauseOnHeadphoneLoss: value)),
+                title: const Text('耳机断开时暂停', style: _settingLabel),
+                subtitle: const Text(
+                  '拔出有线耳机或断开蓝牙耳机后暂停，重新连接后手动继续。',
+                  style: _settingHint,
+                ),
               ),
               const Divider(height: 18, color: _line),
               SwitchListTile.adaptive(

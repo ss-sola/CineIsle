@@ -28,12 +28,15 @@ class CinePlayerPage extends StatefulWidget {
     super.key,
     required this.request,
     this.backendFactory,
+    this.headphoneEvents,
     this.mediaFetch,
     this.mobile,
   });
   final PlayerRequest request;
   @visibleForTesting
   final BackendFactory? backendFactory;
+  @visibleForTesting
+  final Stream<void>? headphoneEvents;
   @visibleForTesting
   final MediaFetch? mediaFetch;
   @visibleForTesting
@@ -49,6 +52,11 @@ class _CinePlayerPageState extends State<CinePlayerPage>
   final _grid = ScrollController();
   final _focus = FocusNode();
   Timer? _hide;
+  StreamSubscription<void>? _routeEvents;
+  static final _losses = const EventChannel('cineisle/audio_route')
+      .receiveBroadcastStream()
+      .where((e) => e == 'disconnected')
+      .map<void>((_) {});
   bool _full = false, _panelOpen = false, _controls = true, _locked = false;
   bool _reverse = false, _rangesOpen = false;
   bool _dragging = false;
@@ -73,6 +81,21 @@ class _CinePlayerPageState extends State<CinePlayerPage>
       mediaFetch: widget.mediaFetch,
     );
     _session.addListener(_changed);
+    if (widget.request.preferences.pauseOnHeadphoneLoss &&
+        !widget.request.preview &&
+        !widget.request.probe) {
+      final events =
+          widget.headphoneEvents ??
+          (widget.backendFactory == null ? _losses : null);
+      _routeEvents = events?.listen(
+        (_) {
+          if (mounted) unawaited(_session.headphonesDisconnected());
+        },
+        onError: (Object _) {
+          // Missing route notifications must not affect playback.
+        },
+      );
+    }
     _locate();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -84,6 +107,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hide?.cancel();
+    unawaited(_routeEvents?.cancel());
     _session.removeListener(_changed);
     _session.dispose();
     if (_locked) unawaited(_setMode(false));

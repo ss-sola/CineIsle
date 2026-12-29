@@ -31,6 +31,8 @@ final class _PlaybackItem {
   MediaTarget? target;
   String? networkError;
   bool refreshed = false;
+  bool activating = false;
+  bool pausing = false;
   bool _closed = false;
 
   Future<void> release() async {
@@ -188,6 +190,9 @@ final class PlaybackSession extends ChangeNotifier {
   bool get waitingForSeek => _seek != null;
   Duration? _retryTarget;
 
+  // Separate from a normal pause because a new episode or recovered
+  // stream can already be opening when the output is unplugged.
+  bool _routePaused = false;
   bool _resumeOnFailure = false,
       _userPaused = false,
       _completedReported = false;
@@ -328,7 +333,7 @@ final class PlaybackSession extends ChangeNotifier {
   Episode get current => selection.episode;
   int get index => episodes.indexWhere((e) => e.id == current.id);
   bool get hasNext => index >= 0 && index + 1 < episodes.length;
-  bool get playing => _active?.backend.playing ?? false;
+  bool get playing => !_routePaused && (_active?.backend.playing ?? false);
   bool get completed =>
       _seek == null &&
       _retryTarget == null &&
@@ -458,6 +463,14 @@ final class PlaybackSession extends ChangeNotifier {
     if (_closed || loading || _testing) return;
     final active = _active;
     if (active == null) return;
+    if (_routePaused &&
+        active.backend.playing &&
+        !active.pausing &&
+        _error == null) {
+      // An asynchronous seek or an output reconfiguration can report a
+      // delayed play event after the first pause command.
+      unawaited(_pauseForRoute(active));
+    }
     _recordState();
     if (completed) _save();
     if (active.backend.failure != null &&
@@ -697,7 +710,7 @@ final class PlaybackSession extends ChangeNotifier {
     final same =
         old != null &&
         matchingEpisode(old.choice, selected.line)?.id == selected.episode.id;
-    final paused = same && _userPaused;
+    final paused = _routePaused || (same && _userPaused);
     final restore =
         same &&
         old.backend.failure == null &&
@@ -775,7 +788,7 @@ final class PlaybackSession extends ChangeNotifier {
         item.visited = Set.unmodifiable(visited);
         if (!refresh && !request.preview)
           PublicHttp.mark('selection-ready', timer.elapsedMilliseconds);
-        _promote(item, old, paused, refresh);
+        _promote(item, old, paused || _routePaused, refresh);
         return;
       } catch (e) {
         if (!_valid(ticket)) return;
@@ -1033,9 +1046,10 @@ final class PlaybackSession extends ChangeNotifier {
       guard.stopTimers();
       if (!refresh && !request.preview) attempt.firstFrame();
       item.gateway?.endStartup();
-      if (paused) await item.backend.playback(false);
+      if (paused || _routePaused) await item.backend.playback(false);
       guard.check();
       if (!request.probe) {
+        item.activating = true;
         final startingLevel = volume;
         await item.backend.activate(volume: startingLevel);
         guard.check();
@@ -1081,7 +1095,9 @@ final class PlaybackSession extends ChangeNotifier {
                 item.backend.buffered - position < const Duration(seconds: 8));
       });
     _continuation.bind(item.choice);
-    if (_switchReason != null) {
+    if (_routePaused) {
+      _announce('耳机已断开，播放已暂停');
+    } else if (_switchReason != null) {
       _announce('$_switchReason，已切换至线路 ${lineNumber(item.choice.line)}');
     }
     _loading = null;
@@ -1126,10 +1142,78 @@ final class PlaybackSession extends ChangeNotifier {
     if (!_closed && _active == active) _update();
   }
 
+  Future<void> _pauseForRoute(_PlaybackItem item) async {
+    if (item._closed || item.pausing) return;
+    item.pausing = true;
+    try {
+      await item.backend.playback(false);
+    } catch (_) {
+      if (_closed || item._closed || !_routePaused) return;
+      // A failing decoder must never be promoted with its sound enabled.
+      if (_pending == item) _guard?.abort('MEDIA_UNPLAYABLE');
+      try {
+        await item.backend.setVolume(0);
+      } catch (_) {
+        await item.release();
+      }
+      if (!_closed && _active == item && _routePaused) {
+        _error = 'MEDIA_UNPLAYABLE';
+        _failed = item.choice;
+        _failedResume = position;
+        _update();
+      }
+    } finally {
+      item.pausing = false;
+    }
+  }
+
+  /// The platform sends only a loss signal. A duplicate or a reconnection
+  /// never toggles a paused player back on. In-flight opens decode muted and
+  /// check the latch before they are allowed to activate their audio.
+  Future<void> headphonesDisconnected() async {
+    if (_closed ||
+        _background ||
+        _routePaused ||
+        request.preview ||
+        request.probe ||
+        !_settings.pauseOnHeadphoneLoss ||
+        (!loading &&
+            (_active == null ||
+                _userPaused ||
+                (completed && advanceSeconds == null) ||
+                _error != null)))
+      return;
+    _routePaused = true;
+    _userPaused = true;
+    _resumeOnFailure = false;
+    _continuation.reset(dismiss: true);
+    _watch.stop();
+    _active?.gateway?.suspendReads();
+    final current = _active;
+    final next = _pending;
+    final pauses = [
+      if (current != null && !current.backend.completed)
+        _pauseForRoute(current),
+      if (next != null && next.activating) _pauseForRoute(next),
+    ];
+    _save();
+    _recordState();
+    _announce('耳机已断开，播放已暂停');
+    _update();
+    await Future.wait(pauses);
+  }
+
   Future<void> toggle() async {
     if (_closed || loading || _active == null || _background || _testing)
       return;
-    final resume = _seek != null ? _userPaused : !playing || completed;
+    final resume =
+        _routePaused || (_seek != null ? _userPaused : !playing || completed);
+    if (_routePaused) {
+      _routePaused = false;
+      _noticeTimer?.cancel();
+      _notice = null;
+      _continuation._dismissed = false;
+    }
     _userPaused = !resume;
     if (!resume) {
       _active?.gateway?.suspendReads();
@@ -1143,7 +1227,7 @@ final class PlaybackSession extends ChangeNotifier {
         await backend.seek(Duration.zero);
         _completedReported = false;
       }
-      await backend.playback(resume);
+      if (!_closed && !_routePaused) await backend.playback(resume);
     });
   }
 

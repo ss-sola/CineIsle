@@ -20,6 +20,8 @@ Future<void> main() async {
   final report = File('$base/frame-check.json');
   final sw = Stopwatch()..start();
   var ending = false;
+  final verifyPause = Platform.environment['CINE_CHECK_ROUTE'] == '1';
+  final timings = <String, int>{};
   Timer? limit;
   Future<void> finish(bool success, String stage) async {
     if (ending) return;
@@ -29,6 +31,7 @@ Future<void> main() async {
       jsonEncode({
         'ok': success,
         'stage': stage,
+        ...timings,
         'elapsedMs': sw.elapsedMilliseconds,
       }),
       flush: true,
@@ -59,11 +62,87 @@ Future<void> main() async {
       lineId: 'l',
       episodeId: 'e1',
       localFile: (_) async => file.uri,
-      onEpisodeChanged: (_) => unawaited(finish(true, 'native-frame')),
+      onEpisodeChanged: verifyPause
+          ? null
+          : (_) => unawaited(finish(true, 'native-frame')),
       onProgress: (_) {},
     );
-    runApp(MaterialApp(theme: cineIsleTheme(), home: buildPlayer(request)));
+    if (verifyPause) {
+      await _checkPause(request, timings, sw);
+      await finish(true, 'native-frame-and-simulated-loss');
+    } else {
+      runApp(MaterialApp(theme: cineIsleTheme(), home: buildPlayer(request)));
+    }
   } catch (e) {
     await finish(false, 'startup-${e.runtimeType}');
+  }
+}
+
+// Test-only entry point. Check the native stream lifecycle and exercise the
+// real decoder with a synthetic loss. Never change the machine's audio route.
+Future<void> _checkPause(
+  PlayerRequest request,
+  Map<String, int> timings,
+  Stopwatch clock,
+) async {
+  const channel = MethodChannel('cineisle/audio_route');
+  final session = PlaybackSession(request);
+  Future<void> waitUntil(bool Function() test, String stage) async {
+    final deadline = clock.elapsedMilliseconds + 4000;
+    while (!test()) {
+      if (clock.elapsedMilliseconds >= deadline) throw TimeoutException(stage);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+  }
+
+  try {
+    await channel.invokeMethod<void>('listen');
+    runApp(
+      MaterialApp(
+        home: ListenableBuilder(
+          listenable: session,
+          builder: (_, _) {
+            final backend = session.visible ?? session.preparing;
+            return backend == null
+                ? const SizedBox.shrink()
+                : KeyedSubtree(
+                    key: ObjectKey(backend),
+                    child: backend.buildSurface(),
+                  );
+          },
+        ),
+      ),
+    );
+    await session.start();
+    final backend = session.visible;
+    if (backend == null || !backend.hasVisualFrame)
+      throw StateError('No frame');
+    timings['firstFrameMs'] = clock.elapsedMilliseconds;
+    await waitUntil(
+      () => backend.playing && session.position.inMilliseconds >= 500,
+      'running',
+    );
+    final start = clock.elapsedMilliseconds;
+    await session.headphonesDisconnected();
+    await waitUntil(() => !backend.playing, 'pause');
+    timings['pauseMs'] = clock.elapsedMilliseconds - start;
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    final pausedAt = session.position;
+    await session.headphonesDisconnected();
+    await Future<void>.delayed(const Duration(milliseconds: 850));
+    final drift = (session.position - pausedAt).inMilliseconds.abs();
+    timings['driftMs'] = drift;
+    if (backend.playing || drift > 100) throw StateError('Player resumed');
+    await session.toggle();
+    await waitUntil(
+      () =>
+          backend.playing && (session.position - pausedAt).inMilliseconds > 250,
+      'resume',
+    );
+  } finally {
+    runApp(const SizedBox.shrink());
+    await WidgetsBinding.instance.endOfFrame;
+    session.dispose();
+    await channel.invokeMethod<void>('cancel');
   }
 }

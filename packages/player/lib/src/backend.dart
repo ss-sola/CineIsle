@@ -65,6 +65,9 @@ class MediaKitBackend extends PlaybackBackend {
   Duration? _viewDuration;
   late Uri _original;
   bool _changingView = false;
+  // A route change can pause playback while a seek rebuilds the HLS view.
+  // Use the most recent command when the new playlist is actually opened.
+  bool? _requestedPlayback;
   @override
   bool get hasPresentationClock => !Platform.isAndroid;
   Future<void> useView(
@@ -101,7 +104,7 @@ class MediaKitBackend extends PlaybackBackend {
       if (_released) return;
       await _player.open(
         kit.Media(uri.toString(), start: start > Duration.zero ? start : null),
-        play: play,
+        play: _requestedPlayback ?? play,
       );
       if (!_released && speed != 1) await _player.setRate(speed);
     } finally {
@@ -242,7 +245,11 @@ class MediaKitBackend extends PlaybackBackend {
         : volume.clamp(0.0, 1.0) * 100,
   );
   @override
-  Future<void> playback(bool play) => play ? _player.play() : _player.pause();
+  Future<void> playback(bool play) {
+    _requestedPlayback = play;
+    return play ? _player.play() : _player.pause();
+  }
+
   @override
   Future<void> seek(Duration value) async {
     if (value < origin) {
