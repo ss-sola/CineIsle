@@ -32,8 +32,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macOS, iOS]
-    runs-on: macos-26
+        include:
+          - platform: macOS
+            runner: macos-15
+          - platform: iOS
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
@@ -50,6 +54,10 @@ jobs:
       - name: Prepare Flutter 3.50.4 for Apple silicon
         run: |
           set -euo pipefail
+          if [ -d /Applications/Xcode_26.3.app/Contents/Developer ] && [[ "$(xcodebuild -version)" = "Xcode 16"* ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
           test "$(uname -m)" = arm64
           cd "$RUNNER_TEMP"
