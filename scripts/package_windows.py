@@ -5,10 +5,13 @@ browser profile, transfer, database or key is ever copied into the archives.
 """
 import argparse
 import hashlib
-import json
 from pathlib import Path
-import re
 import zipfile
+
+if __package__:
+    from .package_plugins import package_plugins, selected_plugins
+else:
+    from package_plugins import package_plugins, selected_plugins
 
 REPO = Path(__file__).resolve().parents[1]
 APP = REPO / "apps/player"
@@ -19,35 +22,9 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def selected_plugins():
-    selected = json.loads((REPO / "plugins/distribution.json").read_text(encoding="utf8"))
-    if not isinstance(selected, list) or not 1 <= len(selected) <= 64:
-        raise ValueError("Invalid deployment list")
-    seen = set()
-    for i, folder in enumerate(selected, 1):
-        if not re.fullmatch("[a-z0-9-]{1,40}", folder):
-            raise ValueError("Invalid plugin directory")
-        source = REPO / "plugins" / folder / "plugin.json"
-        data = json.loads(source.read_text(encoding="utf8"))
-        if set(data) != {"manifest", "rules"} or data["manifest"]["type"] != "web":
-            raise ValueError("Only complete website adapters belong in this distribution")
-        m = data["manifest"]
-        if "permissions" in m or m.get("capabilities") != ["search", "detail", "play"]:
-            raise ValueError("Missing required playback capabilities or obsolete manifest")
-        if m.get("play", {}).get("kind") != "media" or not all(
-                data["rules"].get(k) for k in ("card", "heading", "episode", "episodePath")):
-            raise ValueError("Missing search, episode or media extraction rules")
-        key = m["id"]
-        if key in seen or source.stat().st_size > 256 * 1024:
-            raise ValueError("Duplicate or oversized plugin")
-        seen.add(key)
-        yield f"plugins/{i:02d}-{folder}.json", source, data["manifest"]
-
-
 def package(output):
     output.mkdir(parents=True, exist_ok=True)
     player = output / "CineIsle-Windows-x64.zip"
-    adapters = output / "CineIsle-plugins.zip"
     selected = list(selected_plugins())
     ephemeral = APP / "windows/flutter/ephemeral"
     settings = (ephemeral / "generated_config.cmake").read_text(encoding="utf8")
@@ -76,21 +53,24 @@ def package(output):
     with zipfile.ZipFile(player.with_suffix(".tmp"), "w", zipfile.ZIP_DEFLATED, compresslevel=6) as out:
         for file in files:
             out.write(file, "CineIsle/" + file.relative_to(RELEASE).as_posix())
-        out.writestr("CineIsle/plugins/", b"")
-        out.writestr("CineIsle/download/", b"")
+        for folder in ("plugins", "download"):
+            # Directory entries should not change when packaging a build twice.
+            entry = zipfile.ZipInfo(f"CineIsle/{folder}/")
+            entry.create_system = 3
+            entry.external_attr = (0o40755 << 16) | 0x10
+            out.writestr(entry, b"")
         out.write(REPO / "docs/windows-portable.txt", "CineIsle/使用说明.txt")
+        for notice in ("LICENSE", "NOTICE"):
+            out.write(REPO / notice, "CineIsle/" + notice)
         out.write(ephemeral / ".plugin_symlinks/flutter_inappwebview_windows/LICENSE",
                   "CineIsle/third_party/flutter_inappwebview_windows-LICENSE.txt")
-    with zipfile.ZipFile(adapters.with_suffix(".tmp"), "w", zipfile.ZIP_DEFLATED) as out:
-        for name, path, _ in selected:
-            out.write(path, name)
-    for target in (player, adapters):
-        temp = target.with_suffix(".tmp")
-        with zipfile.ZipFile(temp) as archive:
-            if archive.testzip() is not None:
-                raise ValueError("Archive validation failed")
-        temp.replace(target)
-        print(target.name, sha(target))
+    temp = player.with_suffix(".tmp")
+    with zipfile.ZipFile(temp) as archive:
+        if archive.testzip() is not None:
+            raise ValueError("Archive validation failed")
+    package_plugins(output, selected)
+    temp.replace(player)
+    print(player.name, sha(player))
     print("Windows runtime files", len(files), "independent plugins", len(selected))
 
 

@@ -20,8 +20,10 @@
 
 | 下载项 | 内容 |
 | --- | --- |
-| `CineIsle-Android` | ARM64 手机和 x86_64 模拟器的 APK。使用临时开发签名，跨构建直接覆盖安装可能失败。 |
+| `CineIsle-Android` | ARM64 手机和 x86_64 模拟器的 APK，另附独立插件包。使用临时开发签名，跨构建直接覆盖安装可能失败。 |
 | `CineIsle-Windows-and-plugins` | Windows x64 便携版及独立插件压缩包。解压主程序后运行，按需导入插件。 |
+
+首次使用时解压从 Actions 下载的外层压缩包，打开应用中的「片源 → 添加片源」，选择其中的 `CineIsle-plugins.zip` 导入。只需要插件时，可在源码根目录运行 `python scripts/package_plugins.py --output out`。打包仅校验文件、字段和规则，站点可用性以实际访问为准。
 
 Android 与 Windows 采用独立作业。应用、模块、依赖、插件和构建脚本的变更会自动触发检查，也可以在 Actions 手动运行。Windows 会验证桌面包并运行全量测试，Android 会检查 APK 签名和 16 KB 对齐。
 
