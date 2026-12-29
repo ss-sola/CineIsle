@@ -1,6 +1,7 @@
 # CineIsle · 映屿
 
 [![Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml/badge.svg)](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml)
+[![Android and Windows](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml/badge.svg)](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 映屿是一款用 Flutter 开发的跨平台播放器。片源以独立插件安装，播放器管理播放会话、历史、收藏、离线任务和全屏交互。主程序没有预装网站或片库。
@@ -11,6 +12,10 @@
 - 同名结果支持并行测速，按实际首帧及播放进度判断是否可用。点击集数直接播放。支持在全屏中选集、换线、调节音量和倍速。
 - 控制栏显示时可拖动进度条。隐藏后，屏幕底边保留已播放与已缓冲进度。识别条件充分时可跳过 HLS 点播中的插播片段。
 - 授权的点播内容支持分片下载、暂停、校验和续传。受保护、禁止保存或不支持的内容不会作为离线任务合并。
+
+## 获取测试包
+
+打开 [Android 与 Windows 构建](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml)，选择最近一次成功的任务，在 Artifacts 中下载对应平台的压缩包。Android 构建仅用于测试，不使用个人签名密钥。Windows 主程序和插件分别打包。
 
 ## 开发
 

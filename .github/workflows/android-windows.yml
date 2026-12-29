@@ -1,0 +1,132 @@
+name: Android and Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-windows.yml'
+      - 'apps/player/**'
+      - 'packages/**'
+      - 'pubspec.*'
+      - 'scripts/qa/**'
+      - 'scripts/package_windows.py'
+      - 'docs/windows-portable.txt'
+      - 'plugins/**'
+  pull_request:
+    paths:
+      - '.github/workflows/android-windows.yml'
+      - 'apps/player/**'
+      - 'packages/**'
+      - 'pubspec.*'
+      - 'scripts/qa/**'
+      - 'scripts/package_windows.py'
+      - 'docs/windows-portable.txt'
+      - 'plugins/**'
+
+permissions:
+  contents: read
+concurrency:
+  group: android-windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Flutter 3.50.4
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.4-stable.tar.xz -o flutter.tar.xz
+          echo '42e2c5ae1fb14b1653570b17d5f7b30d11cc3fb412d03e695ef8150bb8abf468  flutter.tar.xz' | sha256sum --check
+          tar xf flutter.tar.xz
+          rm -f flutter.tar.xz
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+      - name: Resolve workspace and run tests
+        run: |
+          set -euo pipefail
+          flutter config --jdk-dir="$JAVA_HOME"
+          (cd apps/player && flutter pub get --enforce-lockfile)
+          dart analyze
+          for package in core plugin_engine database downloads; do
+            (cd "packages/$package" && dart test -r expanded)
+          done
+          (cd packages/player && flutter test --no-pub -r expanded)
+      - name: Build and verify Android test packages
+        working-directory: apps/player
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --target=lib/main.dart --target-platform=android-arm64,android-x64 --split-per-abi
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          for abi in arm64-v8a x86_64; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            "$tools/apksigner" verify --verbose "$apk"
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            cp "$apk" "$GITHUB_WORKSPACE/out/CineIsle-$abi.apk"
+          done
+          (cd "$GITHUB_WORKSPACE/out" && sha256sum *.apk > SHA256SUMS.txt)
+          echo 'Development signing only. These packages are not Play Store releases.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CineIsle-Android
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: NuGet/setup-nuget@v2
+      - name: Prepare Flutter 3.50.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:RUNNER_TEMP
+          curl.exe -fsSL --retry 3 --retry-all-errors https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.4-stable.zip -o flutter.zip
+          if ($LASTEXITCODE -or (Get-FileHash 'flutter.zip').Hash -ne 'e0a7cffff696d6ecb906d4d67b1366a2b35889927f833c47aa994266693bece2') { throw 'Invalid Flutter archive' }
+          7z x flutter.zip -y -bso0 -bsp0
+          if ($LASTEXITCODE) { throw 'Flutter extraction failed' }
+          Remove-Item -LiteralPath 'flutter.zip'
+          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
+      - name: Build Windows release
+        working-directory: apps/player
+        shell: pwsh
+        run: |
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE) { throw 'Dependency resolution failed' }
+          flutter build windows --release --no-pub --target=lib/main.dart
+      - name: Package desktop executable and standalone plugins
+        shell: pwsh
+        run: |
+          python scripts/package_windows.py --output out
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          $env:CINEISLE_QA_PLUGIN_ZIP = (Resolve-Path 'out/CineIsle-plugins.zip').Path
+          Get-ChildItem out -Filter '*.zip' -File | ForEach-Object { (Get-FileHash $_.FullName).Hash.ToLower() + '  ' + $_.Name } | Set-Content 'out/SHA256SUMS.txt' -Encoding ascii
+          & ./scripts/qa/workspace.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CineIsle-Windows-and-plugins
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
