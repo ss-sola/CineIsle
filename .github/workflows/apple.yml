@@ -1,6 +1,17 @@
 name: Apple
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to check
+        type: choice
+        default: Both
+        options: [Both, macOS, iOS]
+      runner:
+        description: GitHub-hosted Mac architecture
+        type: choice
+        default: macos-26-intel
+        options: [macos-26-intel, macos-26]
   push:
     branches: [main]
     paths:
@@ -10,6 +21,7 @@ on:
       - 'pubspec.*'
       - 'scripts/qa/apple*'
       - 'plugins/**'
+      - '!plugins/**/*.md'
   pull_request:
     paths:
       - '.github/workflows/apple.yml'
@@ -18,6 +30,7 @@ on:
       - 'pubspec.*'
       - 'scripts/qa/apple*'
       - 'plugins/**'
+      - '!plugins/**/*.md'
 
 permissions:
   contents: read
@@ -28,16 +41,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macOS
-            # Avoid competing with the iPhone job for arm64 capacity.
-            runner: macos-26-intel
-          - platform: iOS
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+        platform: ${{ fromJSON(inputs.platform == 'macOS' && '["macOS"]' || inputs.platform == 'iOS' && '["iOS"]' || '["macOS","iOS"]') }}
+    # Both images can compile arm64 device builds. A manual run can also
+    # exercise an arm64 simulator when Apple silicon capacity is available.
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     concurrency:
       group: apple-${{ matrix.platform }}-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     timeout-minutes: 45
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
@@ -99,13 +109,15 @@ jobs:
         id: ios
         run: flutter build ios --simulator --debug --no-pub
       - name: Launch in an iPhone simulator
-        timeout-minutes: 12
+        timeout-minutes: 18
         if: matrix.platform == 'iOS' && steps.ios.outcome == 'success'
         run: |
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
           if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
+          echo "Booting an available iPhone simulator"
           xcrun simctl bootstatus "$device" -b
+          echo "Installing the simulator build"
           app=$(find build/ios/iphonesimulator -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$app"
           bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
@@ -120,7 +132,7 @@ jobs:
           echo "iPhone simulator launch verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
       - name: Save simulator screenshot
         if: always() && matrix.platform == 'iOS' && steps.ios.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: iphone-startup
           path: ${{ runner.temp }}/iphone.png

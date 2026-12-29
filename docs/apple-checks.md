@@ -4,10 +4,10 @@ iOS 与 macOS 使用独立的 GitHub Actions 作业。项目部署目标为 iOS 
 
 ## 运行
 
-在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。涉及应用、共享模块或 Apple 流程的变更会在主分支与拉取请求中触发验证。
+在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。`Platform to check` 可选 `Both`、`iOS` 或 `macOS`。默认使用 `macos-26-intel`，也可选择 `macos-26` 在 Apple 芯片上运行。某类机器排队超时后，可单独重试受影响的平台。涉及应用、共享模块或 Apple 流程的变更会在主分支与拉取请求中触发验证。
 
-- macOS 使用 Intel 运行器构建 Release 应用，启动并检查进程，运行 Flutter 测试。
-- iOS 使用 Apple 芯片运行器构建模拟器应用，安装到临时 iPhone 模拟器，启动并捕获画面。另做不签名的设备版编译检查。
+- macOS 构建 Release 应用，启动并检查进程，运行 Flutter 测试。
+- iOS 构建模拟器应用，安装到临时 iPhone 模拟器，启动并捕获画面。另做不签名的设备版编译检查。
 - 日志中的编译、启动、测试结果分别记录。无签名产物不能直接安装到真机。
 
 ## 本地开发
