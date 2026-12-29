@@ -6,7 +6,7 @@ on:
         description: Platform to check
         type: choice
         default: Both
-        options: [Both, macOS, iOS]
+        options: [Both, macOS, iOS, iOS device, iOS simulator]
       runner:
         description: GitHub-hosted Mac architecture
         type: choice
@@ -41,14 +41,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform == 'macOS' && '["macOS"]' || inputs.platform == 'iOS' && '["iOS"]' || '["macOS","iOS"]') }}
+        # Device AOT builds and simulator boots each get their own runner,
+        # clean Xcode output and timeout. A failed job can be retried alone.
+        platform: >-
+          ${{ fromJSON(
+            inputs.platform == 'macOS' && '["macOS"]' ||
+            inputs.platform == 'iOS' && '["iOS device","iOS simulator"]' ||
+            inputs.platform == 'iOS device' && '["iOS device"]' ||
+            inputs.platform == 'iOS simulator' && '["iOS simulator"]' ||
+            '["iOS device","iOS simulator","macOS"]'
+          ) }}
     # Both images can compile arm64 device builds. A manual run can also
     # exercise an arm64 simulator when Apple silicon capacity is available.
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     concurrency:
       group: apple-${{ matrix.platform }}-${{ github.ref }}
       cancel-in-progress: false
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       DART_SUPPRESS_ANALYTICS: 'true'
@@ -105,16 +114,17 @@ jobs:
           if ! kill -0 "$pid"; then tail -60 "$RUNNER_TEMP/app-output.log"; exit 1; fi
           echo "macOS release stayed running for eight seconds." >> "$GITHUB_STEP_SUMMARY"
       - name: Build iOS Simulator app
-        if: matrix.platform == 'iOS'
+        if: matrix.platform == 'iOS simulator'
         id: ios
         run: flutter build ios --simulator --debug --no-pub
       - name: Launch in an iPhone simulator
-        timeout-minutes: 18
-        if: matrix.platform == 'iOS' && steps.ios.outcome == 'success'
+        timeout-minutes: 22
+        if: matrix.platform == 'iOS simulator' && steps.ios.outcome == 'success'
         run: |
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
           if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
+          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true' EXIT
           echo "Booting an available iPhone simulator"
           xcrun simctl bootstatus "$device" -b
           echo "Installing the simulator build"
@@ -131,16 +141,23 @@ jobs:
           awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$RUNNER_TEMP/ios-processes"
           echo "iPhone simulator launch verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
       - name: Save simulator screenshot
-        if: always() && matrix.platform == 'iOS' && steps.ios.outcome == 'success'
+        if: always() && matrix.platform == 'iOS simulator' && steps.ios.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: iphone-startup
           path: ${{ runner.temp }}/iphone.png
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
       - name: Compile unsigned iPhone release
-        if: "!cancelled() && matrix.platform == 'iOS' && steps.deps.outcome == 'success'"
-        run: flutter build ios --release --no-codesign --no-pub
+        if: matrix.platform == 'iOS device'
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign --no-pub
+          app=$(find build/ios/iphoneos -maxdepth 1 -name '*.app' -type d -print -quit)
+          test -n "$app"
+          binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          xcrun lipo "$app/$binary" -verify_arch arm64
+          echo "Unsigned arm64 iPhone build verified. Device installation requires signing." >> "$GITHUB_STEP_SUMMARY"
       - name: Run Flutter tests on macOS
         if: "!cancelled() && matrix.platform == 'macOS' && steps.deps.outcome == 'success'"
         run: |

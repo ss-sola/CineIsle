@@ -1,13 +1,13 @@
 # Apple 平台验证
 
-iOS 与 macOS 使用独立的 GitHub Actions 作业。项目部署目标为 iOS 15、macOS 12，实际构建环境需要兼容 Flutter 及 Xcode。
+iOS 设备版、iOS 模拟器和 macOS 分别使用独立的 GitHub Actions 作业，每个作业最多运行 60 分钟。项目部署目标为 iOS 15、macOS 12，实际构建环境需要兼容 Flutter 及 Xcode。
 
 ## 运行
 
-在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。`Platform to check` 可选 `Both`、`iOS` 或 `macOS`。默认使用 `macos-26-intel`，也可选择 `macos-26` 在 Apple 芯片上运行。某类机器排队超时后，可单独重试受影响的平台。涉及应用、共享模块或 Apple 流程的变更会在主分支与拉取请求中触发验证。
+在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。`Platform to check` 默认选 `Both`，运行全部三个作业。也可以选择 `macOS`、`iOS`、`iOS device` 或 `iOS simulator`。选择 `iOS` 时，模拟器和设备版并行验证。默认使用 `macos-26-intel`，也可选择 `macos-26` 在 Apple 芯片上运行。某类机器排队超时后，可单独重试受影响的平台。涉及应用、共享模块或 Apple 流程的变更会在主分支与拉取请求中触发验证。
 
 - macOS 构建 Release 应用，启动并检查进程，运行 Flutter 测试。
-- iOS 构建模拟器应用，安装到临时 iPhone 模拟器，启动并捕获画面。另做不签名的设备版编译检查。
+- iOS 构建模拟器应用，安装到临时 iPhone 模拟器，启动并捕获画面。设备版作业从干净目录单独编译无签名 Release 应用，并核对实际可执行文件包含 arm64 架构。
 - 日志中的编译、启动、测试结果分别记录。无签名产物不能直接安装到真机。
 
 ## 本地开发
