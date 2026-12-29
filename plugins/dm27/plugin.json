@@ -1,0 +1,44 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "com.dm27.web",
+    "name": "27 动漫",
+    "version": "1.1.0",
+    "type": "web",
+    "baseUrl": "https://www.27dm.com/",
+    "search": {
+      "path": "/index.php/vod/search/wd/",
+      "queryKey": "wd",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/index.php/vod/detail/id/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/index.php/vod/play/id/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": ".module-card-item a[href*=\"/vod/detail/\"]",
+    "link": ".module-card-item",
+    "name": ".module-card-item-title a",
+    "cover": "img",
+    "remark": ".module-item-note",
+    "heading": "h1",
+    "episode": "a.module-play-list-link[href]",
+    "labelFromText": true,
+    "description": ".module-info-introduction-content",
+    "episodePath": "/index.php/vod/play/id/{video}/sid/{line}/nid/{episode}.html",
+    "searchSuffix": ".html",
+    "detailSuffix": ".html",
+    "firstPartyFrames": true,
+    "preferredLine": "1",
+    "documentPlayback": "playerJson"
+  }
+}

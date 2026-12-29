@@ -1,0 +1,12 @@
+name: cineisle_downloads
+publish_to: none
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+resolution: workspace
+dependencies:
+  cineisle_core:
+    path: ../core
+  xml: ^7.4.0
+  crypto: ^3.0.6
+dev_dependencies:
+  test: ^1.25.0

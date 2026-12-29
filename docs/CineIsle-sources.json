@@ -1,0 +1,834 @@
+{
+  "manifests": [
+    {
+      "apiVersion": 1,
+      "id": "org.cycani.web",
+      "name": "次元城动画",
+      "version": "1.1.0",
+      "type": "web",
+      "baseUrl": "https://www.cycani.org/",
+      "search": {
+        "path": "/category",
+        "queryKey": "q",
+        "mode": "dynamic"
+      },
+      "detail": {
+        "prefix": "/anime/"
+      },
+      "play": {
+        "kind": "media",
+        "prefix": "/anime/"
+      },
+      "capabilities": [
+        "search",
+        "detail",
+        "play"
+      ]
+    },
+    {
+      "apiVersion": 1,
+      "id": "cc.yhdmtv.web",
+      "name": "樱花动漫",
+      "version": "1.1.0",
+      "type": "web",
+      "baseUrl": "https://www.yhdmtv.cc/",
+      "search": {
+        "path": "/search/index.html",
+        "queryKey": "keyword",
+        "mode": "document"
+      },
+      "detail": {
+        "prefix": "/v/"
+      },
+      "play": {
+        "kind": "media",
+        "prefix": "/p/"
+      },
+      "capabilities": [
+        "search",
+        "detail",
+        "play"
+      ]
+    },
+    {
+      "apiVersion": 1,
+      "id": "com.mutedm.web",
+      "name": "MuteFun",
+      "version": "1.1.0",
+      "type": "web",
+      "baseUrl": "https://www.mutedm.com/",
+      "search": {
+        "path": "/search",
+        "queryKey": "q",
+        "mode": "verification"
+      },
+      "detail": {
+        "prefix": "/video/"
+      },
+      "play": {
+        "kind": "media",
+        "prefix": "/video/"
+      },
+      "capabilities": [
+        "search",
+        "detail",
+        "play"
+      ]
+    }
+  ],
+  "samples": [
+    {
+      "pluginId": "org.cycani.web",
+      "title": "葬送的芙莉莲",
+      "detailUrl": "https://www.cycani.org/anime/2964",
+      "complete": true,
+      "lines": [
+        {
+          "id": "cychub",
+          "name": "CYC_Main",
+          "episodes": [
+            {
+              "id": "1",
+              "title": "第01集",
+              "number": 1,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/1?from=cychub"
+            },
+            {
+              "id": "2",
+              "title": "第02集",
+              "number": 2,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/2?from=cychub"
+            },
+            {
+              "id": "3",
+              "title": "第03集",
+              "number": 3,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/3?from=cychub"
+            },
+            {
+              "id": "4",
+              "title": "第04集",
+              "number": 4,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/4?from=cychub"
+            },
+            {
+              "id": "5",
+              "title": "第05集",
+              "number": 5,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/5?from=cychub"
+            },
+            {
+              "id": "6",
+              "title": "第06集",
+              "number": 6,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/6?from=cychub"
+            },
+            {
+              "id": "7",
+              "title": "第07集",
+              "number": 7,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/7?from=cychub"
+            },
+            {
+              "id": "8",
+              "title": "第08集",
+              "number": 8,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/8?from=cychub"
+            },
+            {
+              "id": "9",
+              "title": "第09集",
+              "number": 9,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/9?from=cychub"
+            },
+            {
+              "id": "10",
+              "title": "第10集",
+              "number": 10,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/10?from=cychub"
+            },
+            {
+              "id": "11",
+              "title": "第11集",
+              "number": 11,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/11?from=cychub"
+            },
+            {
+              "id": "12",
+              "title": "第12集",
+              "number": 12,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/12?from=cychub"
+            },
+            {
+              "id": "13",
+              "title": "第13集",
+              "number": 13,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/13?from=cychub"
+            },
+            {
+              "id": "14",
+              "title": "第14集",
+              "number": 14,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/14?from=cychub"
+            },
+            {
+              "id": "15",
+              "title": "第15集",
+              "number": 15,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/15?from=cychub"
+            },
+            {
+              "id": "16",
+              "title": "第16集",
+              "number": 16,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/16?from=cychub"
+            },
+            {
+              "id": "17",
+              "title": "第17集",
+              "number": 17,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/17?from=cychub"
+            },
+            {
+              "id": "18",
+              "title": "第18集",
+              "number": 18,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/18?from=cychub"
+            },
+            {
+              "id": "19",
+              "title": "第19集",
+              "number": 19,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/19?from=cychub"
+            },
+            {
+              "id": "20",
+              "title": "第20集",
+              "number": 20,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/20?from=cychub"
+            },
+            {
+              "id": "21",
+              "title": "第21集",
+              "number": 21,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/21?from=cychub"
+            },
+            {
+              "id": "22",
+              "title": "第22集",
+              "number": 22,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/22?from=cychub"
+            },
+            {
+              "id": "23",
+              "title": "第23集",
+              "number": 23,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/23?from=cychub"
+            },
+            {
+              "id": "24",
+              "title": "第24集",
+              "number": 24,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/24?from=cychub"
+            },
+            {
+              "id": "25",
+              "title": "第25集",
+              "number": 25,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/25?from=cychub"
+            },
+            {
+              "id": "26",
+              "title": "第26集",
+              "number": 26,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/26?from=cychub"
+            },
+            {
+              "id": "27",
+              "title": "第27集",
+              "number": 27,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/27?from=cychub"
+            },
+            {
+              "id": "28",
+              "title": "第28集",
+              "number": 28,
+              "pageUrl": "https://www.cycani.org/anime/2964/play/28?from=cychub"
+            }
+          ]
+        }
+      ],
+      "id": "2964",
+      "kind": "series",
+      "region": "日本",
+      "status": "completed",
+      "rating": {
+        "value": 8.5,
+        "label": "BGM"
+      },
+      "tags": [
+        "奇幻",
+        "漫画改",
+        "治愈",
+        "公路片"
+      ]
+    },
+    {
+      "pluginId": "cc.yhdmtv.web",
+      "title": "葬送的芙莉莲",
+      "detailUrl": "https://www.yhdmtv.cc/v/3959/153",
+      "complete": true,
+      "lines": [
+        {
+          "id": "main",
+          "name": "主线路",
+          "episodes": [
+            {
+              "id": "367",
+              "title": "第01集",
+              "number": 1,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/367"
+            },
+            {
+              "id": "377",
+              "title": "第02集",
+              "number": 2,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/377"
+            },
+            {
+              "id": "363",
+              "title": "第03集",
+              "number": 3,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/363"
+            },
+            {
+              "id": "362",
+              "title": "第04集",
+              "number": 4,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/362"
+            },
+            {
+              "id": "375",
+              "title": "第05集",
+              "number": 5,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/375"
+            },
+            {
+              "id": "374",
+              "title": "第06集",
+              "number": 6,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/374"
+            },
+            {
+              "id": "388",
+              "title": "第07集",
+              "number": 7,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/388"
+            },
+            {
+              "id": "364",
+              "title": "第08集",
+              "number": 8,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/364"
+            },
+            {
+              "id": "382",
+              "title": "第09集",
+              "number": 9,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/382"
+            },
+            {
+              "id": "376",
+              "title": "第10集",
+              "number": 10,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/376"
+            },
+            {
+              "id": "369",
+              "title": "第11集",
+              "number": 11,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/369"
+            },
+            {
+              "id": "365",
+              "title": "第12集",
+              "number": 12,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/365"
+            },
+            {
+              "id": "373",
+              "title": "第13集",
+              "number": 13,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/373"
+            },
+            {
+              "id": "386",
+              "title": "第14集",
+              "number": 14,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/386"
+            },
+            {
+              "id": "368",
+              "title": "第15集",
+              "number": 15,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/368"
+            },
+            {
+              "id": "372",
+              "title": "第16集",
+              "number": 16,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/372"
+            },
+            {
+              "id": "383",
+              "title": "第17集",
+              "number": 17,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/383"
+            },
+            {
+              "id": "371",
+              "title": "第18集",
+              "number": 18,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/371"
+            },
+            {
+              "id": "387",
+              "title": "第19集",
+              "number": 19,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/387"
+            },
+            {
+              "id": "385",
+              "title": "第20集",
+              "number": 20,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/385"
+            },
+            {
+              "id": "380",
+              "title": "第21集",
+              "number": 21,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/380"
+            },
+            {
+              "id": "361",
+              "title": "第22集",
+              "number": 22,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/361"
+            },
+            {
+              "id": "384",
+              "title": "第23集",
+              "number": 23,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/384"
+            },
+            {
+              "id": "366",
+              "title": "第24集",
+              "number": 24,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/366"
+            },
+            {
+              "id": "378",
+              "title": "第25集",
+              "number": 25,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/378"
+            },
+            {
+              "id": "381",
+              "title": "第26集",
+              "number": 26,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/381"
+            },
+            {
+              "id": "370",
+              "title": "第27集",
+              "number": 27,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/370"
+            },
+            {
+              "id": "379",
+              "title": "第28集",
+              "number": 28,
+              "pageUrl": "https://www.yhdmtv.cc/p/3959/153/379"
+            }
+          ],
+          "qualityLabel": "1080P"
+        }
+      ],
+      "id": "3959/153",
+      "kind": "series",
+      "region": "日本",
+      "status": "completed",
+      "year": 2023
+    },
+    {
+      "pluginId": "com.mutedm.web",
+      "title": "葬送的芙莉莲",
+      "detailUrl": "https://www.mutedm.com/video/2383",
+      "complete": true,
+      "lines": [
+        {
+          "id": "2",
+          "name": "M1",
+          "episodes": [
+            {
+              "id": "1",
+              "title": "第01集",
+              "number": 1,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/1"
+            },
+            {
+              "id": "2",
+              "title": "第02集",
+              "number": 2,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/2"
+            },
+            {
+              "id": "3",
+              "title": "第03集",
+              "number": 3,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/3"
+            },
+            {
+              "id": "4",
+              "title": "第04集",
+              "number": 4,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/4"
+            },
+            {
+              "id": "5",
+              "title": "第05集",
+              "number": 5,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/5"
+            },
+            {
+              "id": "6",
+              "title": "第06集",
+              "number": 6,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/6"
+            },
+            {
+              "id": "7",
+              "title": "第07集",
+              "number": 7,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/7"
+            },
+            {
+              "id": "8",
+              "title": "第08集",
+              "number": 8,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/8"
+            },
+            {
+              "id": "9",
+              "title": "第09集",
+              "number": 9,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/9"
+            },
+            {
+              "id": "10",
+              "title": "第10集",
+              "number": 10,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/10"
+            },
+            {
+              "id": "11",
+              "title": "第11集",
+              "number": 11,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/11"
+            },
+            {
+              "id": "12",
+              "title": "第12集",
+              "number": 12,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/12"
+            },
+            {
+              "id": "13",
+              "title": "第13集",
+              "number": 13,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/13"
+            },
+            {
+              "id": "14",
+              "title": "第14集",
+              "number": 14,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/14"
+            },
+            {
+              "id": "15",
+              "title": "第15集",
+              "number": 15,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/15"
+            },
+            {
+              "id": "16",
+              "title": "第16集",
+              "number": 16,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/16"
+            },
+            {
+              "id": "17",
+              "title": "第17集",
+              "number": 17,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/17"
+            },
+            {
+              "id": "18",
+              "title": "第18集",
+              "number": 18,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/18"
+            },
+            {
+              "id": "19",
+              "title": "第19集",
+              "number": 19,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/19"
+            },
+            {
+              "id": "20",
+              "title": "第20集",
+              "number": 20,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/20"
+            },
+            {
+              "id": "21",
+              "title": "第21集",
+              "number": 21,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/21"
+            },
+            {
+              "id": "22",
+              "title": "第22集",
+              "number": 22,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/22"
+            },
+            {
+              "id": "23",
+              "title": "第23集",
+              "number": 23,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/23"
+            },
+            {
+              "id": "24",
+              "title": "第24集",
+              "number": 24,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/24"
+            },
+            {
+              "id": "25",
+              "title": "第25集",
+              "number": 25,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/25"
+            },
+            {
+              "id": "26",
+              "title": "第26集",
+              "number": 26,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/26"
+            },
+            {
+              "id": "27",
+              "title": "第27集",
+              "number": 27,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/27"
+            },
+            {
+              "id": "28",
+              "title": "第28集",
+              "number": 28,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/2/28"
+            }
+          ]
+        },
+        {
+          "id": "1",
+          "name": "M2",
+          "episodes": [
+            {
+              "id": "1",
+              "title": "第01集",
+              "number": 1,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/1"
+            },
+            {
+              "id": "2",
+              "title": "第02集",
+              "number": 2,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/2"
+            },
+            {
+              "id": "3",
+              "title": "第03集",
+              "number": 3,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/3"
+            },
+            {
+              "id": "4",
+              "title": "第04集",
+              "number": 4,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/4"
+            },
+            {
+              "id": "5",
+              "title": "第05集",
+              "number": 5,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/5"
+            },
+            {
+              "id": "6",
+              "title": "第06集",
+              "number": 6,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/6"
+            },
+            {
+              "id": "7",
+              "title": "第07集",
+              "number": 7,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/7"
+            },
+            {
+              "id": "8",
+              "title": "第08集",
+              "number": 8,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/8"
+            },
+            {
+              "id": "9",
+              "title": "第09集",
+              "number": 9,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/9"
+            },
+            {
+              "id": "10",
+              "title": "第10集",
+              "number": 10,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/10"
+            },
+            {
+              "id": "11",
+              "title": "第11集",
+              "number": 11,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/11"
+            },
+            {
+              "id": "12",
+              "title": "第12集",
+              "number": 12,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/12"
+            },
+            {
+              "id": "13",
+              "title": "第13集",
+              "number": 13,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/13"
+            },
+            {
+              "id": "14",
+              "title": "第14集",
+              "number": 14,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/14"
+            },
+            {
+              "id": "15",
+              "title": "第15集",
+              "number": 15,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/15"
+            },
+            {
+              "id": "16",
+              "title": "第16集",
+              "number": 16,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/16"
+            },
+            {
+              "id": "17",
+              "title": "第17集",
+              "number": 17,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/17"
+            },
+            {
+              "id": "18",
+              "title": "第18集",
+              "number": 18,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/18"
+            },
+            {
+              "id": "19",
+              "title": "第19集",
+              "number": 19,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/19"
+            },
+            {
+              "id": "20",
+              "title": "第20集",
+              "number": 20,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/20"
+            },
+            {
+              "id": "21",
+              "title": "第21集",
+              "number": 21,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/21"
+            },
+            {
+              "id": "22",
+              "title": "第22集",
+              "number": 22,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/22"
+            },
+            {
+              "id": "23",
+              "title": "第23集",
+              "number": 23,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/23"
+            },
+            {
+              "id": "24",
+              "title": "第24集",
+              "number": 24,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/24"
+            },
+            {
+              "id": "25",
+              "title": "第25集",
+              "number": 25,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/25"
+            },
+            {
+              "id": "26",
+              "title": "第26集",
+              "number": 26,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/26"
+            },
+            {
+              "id": "27",
+              "title": "第27集",
+              "number": 27,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/27"
+            },
+            {
+              "id": "28",
+              "title": "第28集",
+              "number": 28,
+              "pageUrl": "https://www.mutedm.com/video/2383/play/1/28"
+            }
+          ]
+        }
+      ],
+      "id": "2383",
+      "kind": "series",
+      "region": "日本",
+      "status": "completed",
+      "year": 2023,
+      "tags": [
+        "治愈",
+        "催泪",
+        "奇幻",
+        "异世界",
+        "日常",
+        "漫改"
+      ]
+    }
+  ]
+}

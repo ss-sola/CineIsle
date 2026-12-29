@@ -1,0 +1,617 @@
+[
+  {
+    "id": "41061",
+    "title": "西游记 · 孙悟空物语",
+    "aliases": [
+      "The Story of the Monkey King",
+      "切紙細工 西遊記 孫悟空物語",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1926,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/41061",
+    "cover": "https://animation.filmarchives.jp/images/41061_main.png",
+    "description": "切紙細工 西遊記 孫悟空物語 · 1926 · Noburo Ofuji\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/4106102_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "11121",
+    "title": "海上桃太郎",
+    "aliases": [
+      "Momotaro under the Sea",
+      "海の桃太郎",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1932,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/11121",
+    "cover": "https://animation.filmarchives.jp/images/11121_main.png",
+    "description": "海の桃太郎 · 1932 · Yasuji Murata\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/11121_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "13639",
+    "title": "空中桃太郎",
+    "aliases": [
+      "Momotaro in the Sky",
+      "漫画 空の桃太郎",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1931,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/13639",
+    "cover": "https://animation.filmarchives.jp/images/13639_main.png",
+    "description": "漫画 空の桃太郎 · 1931 · Yasuji Murata\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/13639_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "41087",
+    "title": "日本第一桃太郎",
+    "aliases": [
+      "Momotaro, Japan's No.1",
+      "お伽噺 日本一 桃太郎",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1928,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/41087",
+    "cover": "https://animation.filmarchives.jp/images/41087_main.png",
+    "description": "お伽噺 日本一 桃太郎 · 1928 · Sanae Yamamoto\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/41087_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "5226",
+    "title": "小熊兄弟",
+    "aliases": [
+      "The Bear Brothers",
+      "兄弟こぐま",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1932,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/5226",
+    "cover": "https://animation.filmarchives.jp/images/5226_main.png",
+    "description": "兄弟こぐま · 1932 · Sanae Yamamoto\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/5226_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "5434",
+    "title": "懒狐狸",
+    "aliases": [
+      "The Lazy Fox",
+      "なまけぎつね",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1941,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/5434",
+    "cover": "https://animation.filmarchives.jp/images/5434_main.png",
+    "description": "なまけぎつね · 1941 · Sanae Yamamoto\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/5434_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "5227",
+    "title": "心之力",
+    "aliases": [
+      "Will Power",
+      "心の力",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1931,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/5227",
+    "cover": "https://animation.filmarchives.jp/images/5227_main.png",
+    "description": "心の力 · 1931 · Noburo Ofuji\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/5227_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "5228",
+    "title": "狼就是狼",
+    "aliases": [
+      "A Wolf is a Wolf",
+      "漫画 狼は狼だ",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1931,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/5228",
+    "cover": "https://animation.filmarchives.jp/images/5228_main.png",
+    "description": "漫画 狼は狼だ · 1931 · Yasuji Murata\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/5228_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "5229",
+    "title": "鱼之国",
+    "aliases": [
+      "The Nation of Fish",
+      "漫畫 魚の國",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1928,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/5229",
+    "cover": "https://animation.filmarchives.jp/images/5229_main.png",
+    "description": "漫畫 魚の國 · 1928 · Hakuzan Kimura\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/5229_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "43683",
+    "title": "猿蟹合战",
+    "aliases": [
+      "Yasuji Murata's Monkey and the Crabs",
+      "猿蟹合戰",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1927,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/43683",
+    "cover": "https://animation.filmarchives.jp/images/43683_main.png",
+    "description": "猿蟹合戰 · 1927 · Yasuji Murata\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/43683_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "42118",
+    "title": "因幡的白兔",
+    "aliases": [
+      "The Hare in Inaba",
+      "いなばの国の兎さん",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1935,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/42118",
+    "cover": "https://animation.filmarchives.jp/images/42118_main.png",
+    "description": "いなばの国の兎さん · 1935 · Mitsuyo Seo\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/42118_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "11089",
+    "title": "豚平与猿吉",
+    "aliases": [
+      "Tonpei and Sarukichi",
+      "漫画 豚平と猿吉",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1932,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/11089",
+    "cover": "https://animation.filmarchives.jp/images/11089_main.png",
+    "description": "漫画 豚平と猿吉 · 1932 · Yasuji Murata\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/11089_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "41030",
+    "title": "蛙三勇士",
+    "aliases": [
+      "The Three Fearless Frogs",
+      "蛙三勇士",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1933,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/41030",
+    "cover": "https://animation.filmarchives.jp/images/41030_main.png",
+    "description": "蛙三勇士 · 1933 · Noburo Ofuji\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/41030_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "86028",
+    "title": "春之歌",
+    "aliases": [
+      "Spring Song",
+      "春の唄",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1931,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/86028",
+    "description": "春の唄 · 1931 · Noburo Ofuji\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/86028_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ],
+    "cover": "https://animation.filmarchives.jp/images/86028_main.png"
+  },
+  {
+    "id": "43806",
+    "title": "马戏团",
+    "aliases": [
+      "At the Circus",
+      "漫画 見世物見物",
+      "日本动画",
+      "日本动漫",
+      "动画经典",
+      "默片",
+      "日本电影资料馆",
+      "NFAJ"
+    ],
+    "region": "日本",
+    "kind": "movie",
+    "year": 1931,
+    "complete": true,
+    "detailUrl": "https://animation.filmarchives.jp/en/works/view/43806",
+    "description": "漫画 見世物見物 · 1931 · Yasuji Murata\n日本国立电影资料馆 · 默片 · 英文字幕版 · 仅供个人观看",
+    "lines": [
+      {
+        "id": "q480",
+        "name": "480p",
+        "qualityLabel": "480p",
+        "episodes": [
+          {
+            "id": "main",
+            "title": "正片",
+            "number": 1,
+            "file": {
+              "host": "h10.cs.nii.ac.jp",
+              "path": "/stream/nfc/43806_en/dash/480/master.mpd",
+              "type": "dash",
+              "downloadAllowed": false
+            }
+          }
+        ]
+      }
+    ],
+    "cover": "https://animation.filmarchives.jp/images/43806_main.png"
+  }
+]

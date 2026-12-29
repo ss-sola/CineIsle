@@ -1,0 +1,43 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "cc.wydm.web",
+    "name": "风车动漫 WY",
+    "version": "1.0.0",
+    "type": "web",
+    "baseUrl": "https://wydm.cc/",
+    "search": {
+      "path": "/search/",
+      "queryKey": "wd",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/dongman/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/play/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": ".module-search-item h3 a[href*=\"/dongman/\"]",
+    "link": ".module-search-item",
+    "name": "h3 a",
+    "cover": "img",
+    "remark": ".video-serial",
+    "heading": "h1.page-title",
+    "episode": ".sort-item a[href*=\"/play/\"], .scroll-content a[href*=\"/play/\"]",
+    "labelFromText": true,
+    "description": ".video-info-content",
+    "episodePath": "/play/{video}-{line}-{episode}.html",
+    "detailSuffix": ".html",
+    "preferredLine": "1",
+    "documentPlayback": "playerJson",
+    "searchSuffix": "-------------.html"
+  }
+}

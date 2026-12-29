@@ -1,0 +1,481 @@
+part of 'queue.dart';
+
+const _partBytes = 2 * 1024 * 1024;
+const _limitParts = 20000;
+const _probeBytes = 65536;
+Never _invalidIndex() => throw const TransferFailure('INVALID_PLAYLIST');
+Never _unsupported() => throw const TransferFailure('UNSUPPORTED_MEDIA');
+
+final class _Part {
+  const _Part(this.url,
+      {this.from,
+      this.to,
+      this.total,
+      this.durationUs = 0,
+      this.init = false,
+      this.discontinuity = false,
+      this.audio = false,
+      this.validator});
+  final Uri url;
+  final int? from, to, total;
+  final int durationUs;
+  final bool init, discontinuity, audio;
+  final String? validator;
+  int get flags => (init ? 1 : 0) | (discontinuity ? 2 : 0) | (audio ? 4 : 0);
+  int? get expected => from == null ? null : to! - from! + 1;
+}
+
+/// A plan derived from the exact same verified media list, with the opposite
+/// setting for ad removal. The index mapping is never inferred from lengths.
+typedef _RelatedPlan = ({String identity, Map<int, int> index});
+
+final class _SegmentPlan {
+  _SegmentPlan(this.parts, this.extension,
+      {this.total, this.prefix, this.tag, this.related}) {
+    if (parts.isEmpty || parts.length > _limitParts) _invalidIndex();
+    // URLs, signed parameters and validators never enter a checkpoint.
+    // Rotating signatures do not invalidate an otherwise identical VOD.
+    final digest = sha256
+        .startChunkedConversion(_DigestSink((d) => identity = d.toString()));
+    digest.add(
+        utf8.encode(jsonEncode([extension, total, prefix, tag, parts.length])));
+    for (final p in parts) {
+      digest.add(utf8.encode(jsonEncode(
+          [p.url.origin, p.url.path, p.from, p.to, p.flags, p.durationUs])));
+    }
+    digest.close();
+  }
+  late final String identity;
+  final List<_Part> parts;
+  final _RelatedPlan? related;
+  final String extension;
+  final int? total;
+  final String? prefix, tag;
+  bool get indexed => prefix == null;
+}
+
+class _DigestSink implements Sink<Digest> {
+  _DigestSink(this.store);
+  final void Function(Digest) store;
+  @override
+  void add(Digest d) => store(d);
+  @override
+  void close() {}
+}
+
+({int from, int to, int total})? _rangeOf(TransferResponse r) {
+  final m = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(r.range ?? '');
+  if (m == null) return null;
+  final x = int.tryParse(m[1]!),
+      y = int.tryParse(m[2]!),
+      z = int.tryParse(m[3]!);
+  if (x == null ||
+      y == null ||
+      z == null ||
+      x < 0 ||
+      x > y ||
+      y >= z ||
+      r.length >= 0 && r.length != y - x + 1) return null;
+  return (from: x, to: y, total: z);
+}
+
+Future<void> _drop(TransferResponse r) async {
+  try {
+    await r.stream.listen(null, onError: (Object _) {}).cancel();
+  } catch (_) {}
+}
+
+Future<Uint8List> _bounded(TransferResponse r, int max) async {
+  if (r.length > max) {
+    await _drop(r);
+    _invalidIndex();
+  }
+  final b = BytesBuilder(copy: false);
+  await for (final data in r.stream.timeout(const Duration(seconds: 18))) {
+    if (b.length + data.length > max) _invalidIndex();
+    b.add(data);
+  }
+  if (r.length >= 0 && b.length != r.length)
+    throw const TransferFailure('INCOMPLETE');
+  return b.takeBytes();
+}
+
+bool _isMp4Header(List<int> b) =>
+    b.length >= 12 &&
+    const {'ftyp', 'moov', 'free', 'wide', 'mdat'}
+        .contains(String.fromCharCodes(b.sublist(4, 8)));
+
+final class _Planner {
+  _Planner(this.client, this.grant, {this.resuming = false});
+  final bool resuming;
+  _RelatedPlan? _related;
+  final SegmentTransport client;
+  final TransferGrant grant;
+  final _embedded = <Uri, String>{};
+  final _visited = <Uri>{};
+  int _lists = 0;
+  bool _alternateTracks = false;
+
+  Future<TransferResponse> _get(Uri uri, {int? start, int? end}) async {
+    for (int attempt = 0;; attempt++) {
+      try {
+        grant.check(uri);
+        final reply = await client
+            .fetch(grant, uri, start: start, end: end)
+            .timeout(const Duration(seconds: 32));
+        if (!const {200, 206}.contains(reply.status)) {
+          await _drop(reply);
+          throw TransferFailure('UNAVAILABLE', status: reply.status);
+        }
+        return reply;
+      } catch (e) {
+        if (attempt >= 1 || !_transient(e)) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 320));
+      }
+    }
+  }
+
+  Future<(_SegmentPlan?, TransferResponse?)> build() async {
+    if (grant.format == 'mp4') {
+      final probe = await _get(grant.url, start: 0, end: _probeBytes - 1);
+      if (probe.status == 200 && probe.range == null) return (null, probe);
+      final range = _rangeOf(probe);
+      if (probe.status != 206 ||
+          range == null ||
+          range.from != 0 ||
+          range.to != min(_probeBytes, range.total) - 1) {
+        await _drop(probe);
+        throw const TransferFailure('STALE_RANGE');
+      }
+      final bytes = await _bounded(probe, _probeBytes);
+      if (bytes.length != range.to + 1 || !_isMp4Header(bytes))
+        throw const TransferFailure('INVALID_MP4');
+      if (bytes.length == range.total) {
+        return (
+          null,
+          TransferResponse(200, bytes.length, Stream.value(bytes),
+              etag: probe.etag)
+        );
+      }
+      final tag = _strongTag(probe.etag);
+      final size = range.total;
+      if (size > _partBytes * _limitParts)
+        throw const TransferFailure('TOO_LARGE');
+      final slice = max(256 * 1024, min(_partBytes, (size / 4).ceil()));
+      final plan = _SegmentPlan([
+        for (int start = 0; start < size; start += slice)
+          _Part(grant.url,
+              from: start,
+              to: min(size, start + slice) - 1,
+              total: size,
+              validator: tag)
+      ], 'mp4',
+          total: size, prefix: sha256.convert(bytes).toString(), tag: tag);
+      return (plan, null);
+    }
+    if (!const {'hls', 'dash'}.contains(grant.format)) _unsupported();
+    final result = <_Part>[];
+    await _list(grant.url, result, false, 0);
+    if (result.isEmpty || !result.any((s) => !s.audio && !s.init))
+      _invalidIndex();
+    final split = result.any((s) => s.audio);
+    final mp4 = result.any((s) => s.init);
+    final known = result.every((p) => p.expected != null);
+    return (
+      _SegmentPlan(
+          result,
+          split
+              ? 'media'
+              : mp4
+                  ? 'mp4'
+                  : 'ts',
+          related: _related,
+          total: known ? result.fold<int>(0, (n, p) => n + p.expected!) : null),
+      null
+    );
+  }
+
+  Future<void> verifyPrefix(_SegmentPlan plan) async {
+    if (plan.indexed || plan.tag != null) return;
+    final r = await _get(grant.url, start: 0, end: _probeBytes - 1);
+    final range = _rangeOf(r);
+    if (r.status != 206 ||
+        range == null ||
+        range.from != 0 ||
+        range.to != _probeBytes - 1 ||
+        range.total != plan.total) {
+      await _drop(r);
+      throw const TransferFailure('STALE_RANGE');
+    }
+    final b = await _bounded(r, _probeBytes);
+    if (sha256.convert(b).toString() != plan.prefix)
+      throw const TransferFailure('STALE_RANGE');
+  }
+
+  Future<void> _list(Uri url, List<_Part> output, bool audio, int depth) async {
+    if (++_lists > 8 || depth > 3 || !_visited.add(url)) _invalidIndex();
+    var text = _embedded[url];
+    var base = url;
+    if (text == null) {
+      final response = await _get(url);
+      if (response.status != 200 || response.range != null) {
+        await _drop(response);
+        _invalidIndex();
+      }
+      base = response.effective ?? url;
+      grant.check(base);
+      final data = await _bounded(response, 2097152);
+      try {
+        text = utf8.decode(data);
+      } on FormatException {
+        _invalidIndex();
+      }
+      if (depth == 0 && grant.format == 'dash') {
+        try {
+          text = staticDashToHls(text, base, (u) {
+            grant.check(u, fragment: true);
+            return u;
+          }, (s) {
+            final key =
+                Uri(scheme: 'cine-internal', path: '/${_embedded.length}');
+            _embedded[key] = s;
+            return key;
+          });
+        } on SourceException catch (e) {
+          throw TransferFailure(e.code);
+        }
+      }
+    }
+    if (text.contains('\x00') ||
+        text.contains(r'{$') ||
+        !text.trimLeft().startsWith('#EXTM3U')) _invalidIndex();
+    if (text.contains('#EXT-X-MEDIA:') ||
+        '#EXT-X-STREAM-INF:'.allMatches(text).length > 1) {
+      _alternateTracks = true;
+    }
+    final lines = const LineSplitter()
+        .convert(text)
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (lines.isEmpty || lines.first != '#EXTM3U' || lines.length > 100000)
+      _invalidIndex();
+    Uri resolve(String raw, {bool part = false}) {
+      if (raw.isEmpty ||
+          raw.length > 8192 ||
+          raw.contains('\\') ||
+          RegExp(r'[\x00-\x20\x7f"]').hasMatch(raw)) _invalidIndex();
+      final resolved = base.resolve(raw);
+      if (!part && _embedded.containsKey(resolved)) return resolved;
+      grant.check(resolved, fragment: part);
+      return resolved;
+    }
+
+    final variants = <({int rate, Uri uri, String? audio})>[];
+    final sound = <String, Uri>{};
+    String? variant;
+    for (final line in lines) {
+      if (line.startsWith('#EXT-X-KEY:') ||
+          line.startsWith('#EXT-X-SESSION-KEY:')) {
+        if (_attribute(line, 'METHOD') != 'NONE')
+          throw const TransferFailure('PROTECTED_MEDIA');
+      } else if (line.startsWith('#EXT-X-MEDIA:') &&
+          _attribute(line, 'TYPE') == 'AUDIO') {
+        final group = _attribute(line, 'GROUP-ID'),
+            path = _attribute(line, 'URI');
+        if (group != null &&
+            path != null &&
+            (sound[group] == null || _attribute(line, 'DEFAULT') == 'YES'))
+          sound[group] = resolve(path);
+      } else if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        if (variant != null) _invalidIndex();
+        variant = line;
+      } else if (!line.startsWith('#') && variant != null) {
+        final bandwidth =
+            int.tryParse(_attribute(variant, 'BANDWIDTH') ?? '') ?? 0;
+        variants.add((
+          rate: bandwidth,
+          uri: resolve(line),
+          audio: _attribute(variant, 'AUDIO')
+        ));
+        variant = null;
+      }
+    }
+    if (variant != null) _invalidIndex();
+    if (variants.isNotEmpty) {
+      if (lines.any((line) => line.startsWith('#EXTINF:'))) _invalidIndex();
+      final best = variants.reduce((a, b) => a.rate >= b.rate ? a : b);
+      await _list(best.uri, output, audio, depth + 1);
+      final other = sound[best.audio];
+      if (!audio && other != null) await _list(other, output, true, depth + 1);
+      return;
+    }
+    if (!lines.contains('#EXT-X-ENDLIST'))
+      throw const TransferFailure('LIVE_MEDIA');
+    if (lines.any((e) =>
+        e.startsWith('#EXT-X-GAP') ||
+        e.startsWith('#EXT-X-I-FRAMES-ONLY') ||
+        e.startsWith('#EXT-X-PART:') ||
+        e.startsWith('#EXT-X-PRELOAD-HINT') ||
+        e.startsWith('#EXT-X-SKIP:'))) _unsupported();
+    int? duration;
+    String? range;
+    bool split = false;
+    final before = output.length;
+    void add(String raw, {bool init = false, String? byteRange}) {
+      final uri = resolve(raw, part: true);
+      int? start, end;
+      if (byteRange != null) {
+        final spec = RegExp(r'^(\d+)(?:@(\d+))?$').firstMatch(byteRange);
+        if (spec == null) _invalidIndex();
+        final length = int.tryParse(spec[1]!);
+        if (length == null || length <= 0 || length > 134217728)
+          _invalidIndex();
+        if (spec[2] != null) {
+          start = int.tryParse(spec[2]!);
+        } else if (output.length > before &&
+            output.last.url == uri &&
+            output.last.to != null) {
+          start = output.last.to! + 1;
+        }
+        if (start == null || start < 0 || start > 1 << 51) _invalidIndex();
+        end = start + length - 1;
+      }
+      if (output.length >= _limitParts) _invalidIndex();
+      output.add(_Part(uri,
+          from: start,
+          to: end,
+          init: init,
+          audio: audio,
+          durationUs: init ? 0 : duration!,
+          discontinuity: split));
+      split = false;
+    }
+
+    for (final line in lines.skip(1)) {
+      if (line == '#EXT-X-ENDLIST') break;
+      if (line == '#EXT-X-DISCONTINUITY') {
+        split = true;
+        continue;
+      }
+      if (line.startsWith('#EXT-X-MAP:')) {
+        final path = _attribute(line, 'URI');
+        if (path == null) _invalidIndex();
+        add(path, init: true, byteRange: _attribute(line, 'BYTERANGE'));
+      } else if (line.startsWith('#EXTINF:')) {
+        if (duration != null) _invalidIndex();
+        final seconds =
+            double.tryParse(line.substring(8).split(',').first.trim());
+        if (seconds == null ||
+            !seconds.isFinite ||
+            seconds <= 0 ||
+            seconds > 43200) _invalidIndex();
+        duration = (seconds * 1000000).round();
+        if (duration == 0) _invalidIndex();
+      } else if (line.startsWith('#EXT-X-BYTERANGE:')) {
+        if (range != null) _invalidIndex();
+        range = line.split(':').last.trim();
+      } else if (!line.startsWith('#')) {
+        if (duration == null) _invalidIndex();
+        add(line, byteRange: range);
+        range = null;
+        duration = null;
+      }
+    }
+    if (duration != null ||
+        range != null ||
+        output.length == before ||
+        output.last.init) _invalidIndex();
+
+    // Validate the original list first, including all encryption declarations.
+    // Retain the original index only for matching a pre-filter checkpoint.
+    if (grant.format != 'hls' ||
+        audio ||
+        before != 0 ||
+        _alternateTracks ||
+        !grant.skipAds && !resuming) return;
+    final edit = filterHlsAds(text, base);
+    if (edit == null) return;
+    if (edit.kept.length + edit.removedParts != output.length ||
+        output.any((p) => p.audio || p.init || p.from != null)) _invalidIndex();
+    final clean = <_Part>[
+      for (final keep in edit.kept)
+        _Part(output[keep.index].url,
+            durationUs: output[keep.index].durationUs,
+            discontinuity: keep.discontinuity),
+    ];
+    if (resuming) {
+      _related = (
+        identity: _SegmentPlan(grant.skipAds ? output : clean, 'ts').identity,
+        index: {
+          for (final (n, keep) in edit.kept.indexed)
+            if (grant.skipAds) keep.index: n else n: keep.index,
+        },
+      );
+    }
+    if (grant.skipAds)
+      output
+        ..clear()
+        ..addAll(clean);
+  }
+}
+
+String? _attribute(String line, String name) {
+  final match =
+      RegExp(r'(?:^|[,:])\s*' + name + r'=(?:"([^"]*)"|([^,]*))(?=,|$)')
+          .firstMatch(line);
+  return (match?[1] ?? match?[2])?.trim();
+}
+
+String? _strongTag(String? text) =>
+    text != null && RegExp(r'^"[a-zA-Z0-9._:-]{1,128}"$').hasMatch(text)
+        ? text
+        : null;
+bool _transient(Object e) =>
+    e is SocketException ||
+    e is HttpException ||
+    e is TimeoutException ||
+    e is TransferFailure &&
+        (const {502, 503, 504}.contains(e.status) ||
+            const {'INCOMPLETE', 'TIMEOUT'}.contains(e.code));
+
+/// Read only the index / MP4 range capability for an explicit diagnostic.
+/// No segment is scheduled or stored. No playback URI leaves the transport.
+Future<({int parts, String extension})> describeDownload(
+    TransferGrant grant) async {
+  grant.validate();
+  final client = HttpsTransport();
+  try {
+    final (plan, whole) = await _Planner(client, grant).build();
+    if (whole != null) await _drop(whole);
+    return (
+      parts: plan?.parts.length ?? 1,
+      extension: plan?.extension ?? 'mp4'
+    );
+  } finally {
+    client.cancel();
+  }
+}
+
+/// Read-only compatibility check. Fetch only the HLS index, then verify local
+/// payloads. No queue state, local file, or remote segment is modified.
+Future<({int total, int verified, int bytes})> inspectHlsResume(
+    TransferGrant grant, Directory root, DownloadItem item) async {
+  grant.validate();
+  if (grant.format != 'hls' || !grant.fromPlayer) _unsupported();
+  final client = HttpsTransport();
+  try {
+    final (plan, _) = await _Planner(client, grant, resuming: true).build();
+    if (plan == null || !plan.indexed) _unsupported();
+    final checked =
+        await _recoverParts(_partsFolder(root, item), plan, inspectOnly: true);
+    final saved = checked.whereType<_SavedPart>();
+    return (
+      total: checked.length,
+      verified: saved.length,
+      bytes: saved.fold<int>(0, (n, item) => n + item.length)
+    );
+  } finally {
+    client.cancel();
+  }
+}

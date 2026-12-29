@@ -1,0 +1,80 @@
+[
+  {
+    "id": "morevna",
+    "title": "莫列夫娜 · Morevna",
+    "aliases": [
+      "莫尔维娜",
+      "玛丽亚",
+      "莫蕾芙娜",
+      "Morevna Project",
+      "Marya Morevna",
+      "莫列芙娜",
+      "开放动画"
+    ],
+    "complete": false,
+    "kind": "series",
+    "description": "Morevna Project · CC BY-SA 4.0 · 仅收录第 3、4 集。可切换英语或俄语版本。",
+    "detailUrl": "https://archive.org/details/morevna-ep.-3-0-2-english",
+    "cover": "https://ia601004.us.archive.org/10/items/morevna-ep.-3-0-2-english/__ia_thumb.jpg",
+    "lines": [
+      {
+        "id": "en",
+        "name": "英语",
+        "episodes": [
+          {
+            "id": "ep3",
+            "title": "第 3 集",
+            "number": 3,
+            "file": {
+              "host": "ia601004.us.archive.org",
+              "path": "/10/items/morevna-ep.-3-0-2-english/Morevna Ep.3-0-2 English.mp4",
+              "type": "mp4",
+              "downloadAllowed": true,
+              "replica": "ia801004.us.archive.org"
+            }
+          },
+          {
+            "id": "ep4",
+            "title": "第 4 集",
+            "number": 4,
+            "file": {
+              "host": "ia903203.us.archive.org",
+              "path": "/5/items/morevna-ep.-4-0-2-english/Morevna Ep.4-0-2 English.mp4",
+              "type": "mp4",
+              "downloadAllowed": true,
+              "replica": "ia803203.us.archive.org"
+            }
+          }
+        ]
+      },
+      {
+        "id": "ru",
+        "name": "俄语",
+        "episodes": [
+          {
+            "id": "ep3",
+            "title": "第 3 集",
+            "number": 3,
+            "file": {
+              "host": "dn801204.us.archive.org",
+              "path": "/0/items/morevna-episode-3.0.1/morevna-episode-3.0.1.mp4",
+              "type": "mp4",
+              "downloadAllowed": true
+            }
+          },
+          {
+            "id": "ep4",
+            "title": "第 4 集",
+            "number": 4,
+            "file": {
+              "host": "dn800302.us.archive.org",
+              "path": "/0/items/morevna-4.0.1/morevna-4.0.1.mp4",
+              "type": "mp4",
+              "downloadAllowed": true
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

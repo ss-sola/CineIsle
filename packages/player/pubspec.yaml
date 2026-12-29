@@ -1,0 +1,23 @@
+name: cineisle_player
+description: CineIsle playback sessions, media_kit surface, fullscreen episode picker.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+resolution: workspace
+dependencies:
+  material_ui: ^1.1.0
+  flutter:
+    sdk: flutter
+  cineisle_core:
+    path: ../core
+  cineisle_downloads:
+    path: ../downloads
+  xml: ^7.4.0
+  media_kit: ^1.2.0
+  media_kit_video: ^2.0.0
+  media_kit_libs_video: ^1.0.6
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+

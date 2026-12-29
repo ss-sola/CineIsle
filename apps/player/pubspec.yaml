@@ -1,0 +1,39 @@
+name: cineisle
+description: A cross-platform source-based video player.
+publish_to: none
+version: 0.9.1+13
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+resolution: workspace
+dependencies:
+  material_ui: ^1.1.0
+  archive: ^4.8.1
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  cineisle_core:
+    path: ../../packages/core
+  cineisle_ui:
+    path: ../../packages/ui
+  cineisle_player:
+    path: ../../packages/player
+  cineisle_downloads:
+    path: ../../packages/downloads
+  cineisle_database:
+    path: ../../packages/database
+  cineisle_plugin_engine:
+    path: ../../packages/plugin_engine
+  flutter_inappwebview: ^6.1.5
+  path_provider: ^2.1.5
+  file_selector: ^1.0.3
+  window_manager: ^0.5.1
+  connectivity_plus: ^6.1.4
+  sqlite3_flutter_libs: ^0.5.39
+dev_dependencies:
+  flutter_inappwebview_windows: ^0.6.0
+  crypto: ^3.0.6
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

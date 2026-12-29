@@ -1,0 +1,44 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "cc.yhdmtv.web",
+    "name": "樱花动漫",
+    "version": "2.0.0",
+    "type": "web",
+    "baseUrl": "https://www.yhdmtv.cc/",
+    "search": {
+      "path": "/search/index.html",
+      "queryKey": "keyword",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/v/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/p/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": ".module-card-item a[href*=\"/v/\"]",
+    "link": ".module-card-item",
+    "name": ".module-card-item-title a",
+    "cover": "img",
+    "remark": ".module-item-note",
+    "heading": "h1",
+    "episode": "a.module-play-list-link[href]",
+    "labelFromText": true,
+    "description": ".module-info-introduction-content",
+    "episodePath": "/p/{video}/{episode}",
+    "skipEpisode": "0",
+    "videoParts": 2,
+    "segmentOrigins": [
+      "https://hnts.ymuuy.com:65"
+    ]
+  }
+}

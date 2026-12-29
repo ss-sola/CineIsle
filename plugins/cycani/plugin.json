@@ -1,0 +1,38 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "org.cycani.web",
+    "name": "次元城动画",
+    "version": "2.0.0",
+    "type": "web",
+    "baseUrl": "https://www.cycani.org/",
+    "search": {
+      "path": "/category",
+      "queryKey": "q",
+      "mode": "dynamic"
+    },
+    "detail": {
+      "prefix": "/anime/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/anime/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": "a[href^=\"/anime/\"]",
+    "name": "h2, h3",
+    "cover": "img",
+    "heading": "h1",
+    "episode": "a[href*=\"/play/\"][title]",
+    "episodePath": "/anime/{video}/play/{episode}",
+    "lineParam": "from",
+    "loginForm": "form input[type=\"password\"]",
+    "loginPath": "/login"
+  }
+}

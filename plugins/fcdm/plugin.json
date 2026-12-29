@@ -1,0 +1,42 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "top.fcdmcb.web",
+    "name": "风车动漫 P",
+    "version": "1.0.0",
+    "type": "web",
+    "baseUrl": "https://www.fcdmcb.top/",
+    "search": {
+      "path": "/vsh/-------------.html",
+      "queryKey": "wd",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/v/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/p/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": ".module-card-item a[href^=\"/v/\"]",
+    "link": ".module-card-item",
+    "name": ".module-card-item-title a",
+    "cover": "img",
+    "remark": ".module-item-note",
+    "heading": "h1",
+    "episode": "a.module-play-list-link[href]",
+    "labelFromText": true,
+    "description": ".module-info-introduction-content",
+    "episodePath": "/p/{video}-{line}-{episode}.html",
+    "detailSuffix": ".html",
+    "preferredLine": "1",
+    "documentPlayback": "playerJson"
+  }
+}

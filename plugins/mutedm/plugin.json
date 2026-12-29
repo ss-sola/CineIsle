@@ -1,0 +1,45 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "com.mutedm.web",
+    "name": "MuteFun",
+    "version": "2.0.0",
+    "type": "web",
+    "baseUrl": "https://www.mutedm.com/",
+    "search": {
+      "path": "/search",
+      "queryKey": "q",
+      "mode": "verification"
+    },
+    "detail": {
+      "prefix": "/video/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/video/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": "a[href*=\"/video/\"]",
+    "name": "h2, h3",
+    "cover": "img",
+    "heading": "h1",
+    "episode": ".episode-panel a[href]",
+    "tabs": "a[data-source-tab][aria-controls]",
+    "tabName": ".episode-source-name",
+    "panel": ".episode-panel",
+    "linePanelKey": "video-{video}-source-{line}",
+    "episodePath": "/video/{video}/play/{line}/{episode}",
+    "verificationForm": "form[action=\"/captcha/verify\"]",
+    "captchaPaths": [
+      "/captcha",
+      "/captcha/verify"
+    ],
+    "autoSearch": false
+  }
+}

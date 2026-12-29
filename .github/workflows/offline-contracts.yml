@@ -1,0 +1,23 @@
+name: CineIsle offline contracts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check SDK, local data and host sessions
+        run: node scripts/qa/offline.mjs
+      - name: Check speed and grant fixture generation
+        run: node scripts/qa/parity.mjs --vectors-only

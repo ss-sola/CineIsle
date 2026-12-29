@@ -1,0 +1,13 @@
+name: cineisle_workspace
+publish_to: none
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+workspace:
+  - packages/core
+  - packages/player
+  - packages/plugin_engine
+  - packages/database
+  - packages/ui
+  - packages/downloads
+  - apps/player
+

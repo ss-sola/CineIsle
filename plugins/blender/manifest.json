@@ -1,0 +1,14 @@
+{
+  "apiVersion": 1,
+  "id": "org.blender.open-movies",
+  "name": "Blender 开放电影",
+  "version": "1.0.0",
+  "type": "http",
+  "baseUrl": "https://video.blender.org/",
+  "capabilities": [
+    "search",
+    "detail",
+    "play",
+    "download"
+  ]
+}

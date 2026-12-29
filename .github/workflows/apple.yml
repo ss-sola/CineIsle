@@ -1,0 +1,123 @@
+name: Apple
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apple.yml'
+      - 'apps/player/**'
+      - 'packages/**'
+      - 'pubspec.*'
+      - 'scripts/qa/apple*'
+      - 'plugins/**'
+  pull_request:
+    paths:
+      - '.github/workflows/apple.yml'
+      - 'apps/player/**'
+      - 'packages/**'
+      - 'pubspec.*'
+      - 'scripts/qa/apple*'
+      - 'plugins/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: '${{ matrix.platform }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macOS, iOS]
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
+      COCOAPODS_DISABLE_STATS: 'true'
+    defaults:
+      run:
+        working-directory: apps/player
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Flutter 3.50.4 for Apple silicon
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          test "$(uname -m)" = arm64
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.4-stable.zip -o flutter.zip
+          echo '1a2b7f8d79929ac65234d9e779f88be6f7ef94b1244abd694637c371ed72f8ed  flutter.zip' | shasum -a 256 -c -
+          ditto -x -k flutter.zip "$RUNNER_TEMP"
+          rm -f flutter.zip
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          pod --version
+      - name: Resolve the locked workspace
+        id: deps
+        run: flutter pub get --enforce-lockfile
+      - name: Build macOS release
+        if: matrix.platform == 'macOS'
+        id: mac
+        run: flutter build macos --release --no-pub
+      - name: Launch the macOS app
+        if: matrix.platform == 'macOS' && steps.mac.outcome == 'success'
+        run: |
+          set -euo pipefail
+          binary="build/macos/Build/Products/Release/CineIsle.app/Contents/MacOS/CineIsle"
+          test -x "$binary"
+          "$binary" > "$RUNNER_TEMP/app-output.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 8
+          if ! kill -0 "$pid"; then tail -60 "$RUNNER_TEMP/app-output.log"; exit 1; fi
+          echo "macOS release stayed running for eight seconds." >> "$GITHUB_STEP_SUMMARY"
+      - name: Build iOS Simulator app
+        if: matrix.platform == 'iOS'
+        id: ios
+        run: flutter build ios --simulator --debug --no-pub
+      - name: Launch in an iPhone simulator
+        if: matrix.platform == 'iOS' && steps.ios.outcome == 'success'
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
+          if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
+          xcrun simctl bootstatus "$device" -b
+          app=$(find build/ios/iphonesimulator -maxdepth 1 -name '*.app' -type d -print -quit)
+          test -n "$app"
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          xcrun simctl install "$device" "$app"
+          launch=$(xcrun simctl launch "$device" "$bundle")
+          echo "$launch"
+          pid=$(echo "$launch" | awk '{print $NF}')
+          sleep 12
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/iphone.png"
+          xcrun simctl spawn "$device" launchctl list > "$RUNNER_TEMP/ios-processes"
+          awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$RUNNER_TEMP/ios-processes"
+          echo "iPhone simulator launch verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
+      - name: Save simulator screenshot
+        if: always() && matrix.platform == 'iOS' && steps.ios.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-startup
+          path: ${{ runner.temp }}/iphone.png
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Compile unsigned iPhone release
+        if: "!cancelled() && matrix.platform == 'iOS' && steps.deps.outcome == 'success'"
+        run: flutter build ios --release --no-codesign --no-pub
+      - name: Run Flutter tests on macOS
+        if: "!cancelled() && matrix.platform == 'macOS' && steps.deps.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          for package in packages/player packages/ui apps/player; do
+            (cd "$GITHUB_WORKSPACE/$package" && flutter test --no-pub -r expanded)
+          done

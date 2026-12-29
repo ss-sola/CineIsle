@@ -1,0 +1,16 @@
+[
+  {
+    "id": "coast",
+    "title": "海岸来信",
+    "lines": [
+      {
+        "id": "hd",
+        "name": "高清",
+        "episodes": [
+          {"id":"a9","title":"第 1 集","number":1,"media":{"kind":"media","type":"mp4","url":"https://cdn.example.org/coast/01.mp4","downloadAllowed":true}},
+          {"id":"a3","title":"第 2 集","number":2,"media":{"kind":"media","type":"hls","url":"https://cdn.example.org/coast/02.m3u8","downloadAllowed":false}}
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,44 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "in.dm530.web",
+    "name": "风车动漫 530",
+    "version": "1.0.0",
+    "type": "web",
+    "baseUrl": "https://dm530.in/",
+    "search": {
+      "path": "/search",
+      "queryKey": "q",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/anime/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/v/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": "li h6 a[href*=\"/anime/\"]",
+    "link": "li",
+    "name": "h6 a",
+    "cover": "img",
+    "heading": "h4 span.names",
+    "episode": "li.ep-col a[href*=\"/v/\"]",
+    "labelFromText": true,
+    "episodePath": "/v/{video}-{line}-{episode}.html",
+    "detailSuffix": ".html",
+    "documentPlayback": "frameUrl",
+    "framePath": "/_p_",
+    "singleList": true,
+    "segmentOrigins": [
+      "https://hnts.ymuuy.com:65"
+    ]
+  }
+}

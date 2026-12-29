@@ -1,0 +1,37 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "net.tvtfun.web",
+    "name": "TvTFun",
+    "version": "1.0.0",
+    "type": "web",
+    "baseUrl": "https://www.tvtfun.net/",
+    "search": {
+      "path": "/anime",
+      "queryKey": "keyword",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/anime/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/watch/"
+    },
+    "capabilities": [
+      "search",
+      "detail",
+      "play"
+    ]
+  },
+  "rules": {
+    "card": "a.legacy-video-card[href]",
+    "name": "h3",
+    "cover": "img",
+    "heading": "h1",
+    "episode": "a.tvt-detail-episode-link[href]",
+    "episodePath": "/watch/{video}/{episode}",
+    "labelFromText": true,
+    "autoSearch": false
+  }
+}
