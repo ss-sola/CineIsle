@@ -8,6 +8,7 @@ import unittest
 import zipfile
 
 from scripts import release as r
+from scripts import sign_android
 
 
 COMMIT = "a" * 40
@@ -163,6 +164,23 @@ class ReleaseTest(unittest.TestCase):
                 r.publish("v1.2.3", COMMIT, self.output, interfere)
             self.assertTrue(api.draft["draft"])
             self.assertNotIn(("PATCH", "releases/123"), api.writes)
+
+    def test_signing_is_optional_and_partial_or_invalid_configuration_fails(self):
+        r.stage(self.artifacts, self.output)
+        self.assertFalse(sign_android.sign(self.output, {}))
+        with self.assertRaises(ValueError):
+            sign_android.sign(self.output, {"CINEISLE_ANDROID_KEY_ALIAS": "demo"})
+        with self.assertRaises(ValueError):
+            sign_android.sign(self.output, {"CINEISLE_ANDROID_KEYSTORE_BASE64": "invalid!",
+                                           "CINEISLE_ANDROID_KEY_ALIAS": "demo",
+                                           "CINEISLE_ANDROID_STORE_PASSWORD": "example"})
+        r.verify(self.output, r.FILES)
+
+    def test_configured_signing_note(self):
+        r.stage(self.artifacts, self.output)
+        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
+        self.assertNotIn("临时开发签名", self.api.draft["body"])
+        self.assertIn("仓库配置的签名", self.api.draft["body"])
 
     def test_manual_run_cannot_publish_even_when_dispatched_from_a_tag(self):
         env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",

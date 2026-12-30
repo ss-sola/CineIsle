@@ -16,6 +16,8 @@ on:
       - 'scripts/qa/**'
       - 'scripts/package_windows.py'
       - 'scripts/release.py'
+      - 'scripts/sign_android.py'
+      - '.github/workflows/release.yml'
       - 'scripts/package_plugins.py'
       - 'docs/windows-portable.txt'
       - 'LICENSE'
@@ -31,6 +33,8 @@ on:
       - 'scripts/qa/**'
       - 'scripts/package_windows.py'
       - 'scripts/release.py'
+      - 'scripts/sign_android.py'
+      - '.github/workflows/release.yml'
       - 'scripts/package_plugins.py'
       - 'docs/windows-portable.txt'
       - 'LICENSE'
@@ -61,6 +65,9 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: python scripts/release.py set-version
+      - name: Test release rules outside of tag builds
+        if: inputs.release_tag == ''
+        run: python3 -m unittest scripts.qa.test_release
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

@@ -54,6 +54,8 @@ jobs:
     needs: [plan, builds]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,6 +70,15 @@ jobs:
           name: CineIsle-Windows-and-plugins
           path: artifacts/CineIsle-Windows-and-plugins
       - run: python3 scripts/release.py stage
+      - name: Apply optional Android release signing
+        id: sign
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          CINEISLE_ANDROID_KEYSTORE_BASE64: ${{ secrets.CINEISLE_ANDROID_KEYSTORE_BASE64 }}
+          CINEISLE_ANDROID_KEY_ALIAS: ${{ secrets.CINEISLE_ANDROID_KEY_ALIAS }}
+          CINEISLE_ANDROID_STORE_PASSWORD: ${{ secrets.CINEISLE_ANDROID_STORE_PASSWORD }}
+          CINEISLE_ANDROID_KEY_PASSWORD: ${{ secrets.CINEISLE_ANDROID_KEY_PASSWORD }}
+        run: python3 scripts/sign_android.py
       - uses: actions/upload-artifact@v7
         with:
           name: CineIsle-Release
@@ -100,5 +111,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_COMMIT: ${{ needs.plan.outputs.commit }}
+          SIGNED_APKS: ${{ needs.bundle.outputs.signed }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: python3 -I scripts/release.py publish

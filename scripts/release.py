@@ -85,10 +85,13 @@ def stage(artifacts, output):
         shutil.copyfile(android / original, output / final)
     shutil.copyfile(windows / PLAYER, output / PLAYER)
     shutil.copyfile(android / PLUGINS, output / PLUGINS)
+    write_checksums(output)
+
+
+def write_checksums(output):
     checksums = "".join(f"{sha(output / name)}  {name}\n" for name in sorted(FILES))
     (output / CHECKSUMS).write_bytes(checksums.encode("ascii"))
     verify(output, FILES)
-    print(checksums, end="")
 
 
 def github(method, path, payload=None):
@@ -133,7 +136,7 @@ def check_tag(api, tag, commit):
         raise ValueError("The tag no longer matches the tested commit")
 
 
-def publish(tag, commit, directory, api=github):
+def publish(tag, commit, directory, api=github, signed=False):
     name = version(tag)
     prerelease = "-" in name
     verify(directory, FILES)
@@ -146,13 +149,15 @@ def publish(tag, commit, directory, api=github):
     if release and (marker not in (release["body"] or "") or release["target_commitish"] != commit):
         raise ValueError("An unrelated draft already exists. Leaving it unchanged.")
     if not release:
+        signing = ("APK 使用仓库配置的签名，覆盖安装需要与原应用签名相同。"
+                   if signed else "APK 使用临时开发签名，不同构建可能无法直接覆盖安装，请先备份数据。")
         release = api("POST", "releases", {
             "tag_name": tag, "target_commitish": commit, "name": f"CineIsle {name}",
             "draft": True, "prerelease": prerelease, "generate_release_notes": True,
             "body": "### 安装与更新\n\n"
                     "- Windows x64 请完整解压 `CineIsle-Windows-x64.zip`，运行 `CineIsle/cineisle.exe`。\n"
                     "- Android 手机通常选择 `arm64-v8a`，x86_64 模拟器选择 `x86_64`。"
-                    "APK 使用临时开发签名，不同构建可能无法直接覆盖安装，请先备份数据。\n"
+                    f"{signing}\n"
                     "- 片源独立安装。在「片源 → 添加片源」中导入 `CineIsle-plugins.zip`。\n"
                     "- 用 `SHA256SUMS.txt` 校验下载文件。\n\n" + marker,
         })
@@ -202,6 +207,7 @@ if __name__ == "__main__":
     elif command == "publish":
         if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/tags/" + tag:
             raise ValueError("Publication requires a tag push")
-        publish(tag, os.environ["TESTED_COMMIT"], Path("release"))
+        publish(tag, os.environ["TESTED_COMMIT"], Path("release"),
+                signed=os.environ.get("SIGNED_APKS") == "true")
     else:
         raise ValueError("Unknown release command")

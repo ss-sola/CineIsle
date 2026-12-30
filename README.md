@@ -26,7 +26,7 @@
 | [独立插件包](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-plugins.zip) | 两个平台共用，按需安装 |
 | [SHA256SUMS.txt](https://github.com/ss-sola/CineIsle/releases/latest/download/SHA256SUMS.txt) | 核对以上四个文件 |
 
-Android APK 使用开发签名。Actions 构建使用临时密钥，跨版本可能无法覆盖安装。请先备份数据再处理签名冲突。iOS 与 macOS 的构建和启动验证见 [Apple 检查](docs/apple-checks.md)。
+0.9.2 使用开发签名。未配置固定签名时，Actions 构建使用临时密钥，跨版本可能无法覆盖安装。请先备份数据再处理签名冲突。iOS 与 macOS 的构建和启动验证见 [Apple 检查](docs/apple-checks.md)。
 
 开发中的测试包可从 [Android 和 Windows 构建记录](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml) 下载，保留 7 天。只需插件时也可以运行 `python scripts/package_plugins.py --output out`。
 
@@ -43,6 +43,19 @@ git push origin v0.9.3
 - 工作流在临时检出目录中用标签设置应用版本和便携版说明，保留 `apps/player/pubspec.yaml` 中 `+` 后的构建号。如需递增构建号，请在打标签前提交修改。
 - Android 和 Windows 分别构建并测试。两端插件内容一致、附件校验通过后，工作流上传到草稿，复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。上传中断后可重跑失败的作业，仅补传同一草稿中尚缺的文件。
 - 在 Actions 的 Release 页面选择 Run workflow 可演练整个打包流程。手动运行仅生成 `CineIsle-Release` 测试产物，不创建标签，也不发布或修改 Release。
+
+### 固定 Android 签名（可选）
+
+希望后续 APK 能覆盖安装时，可在仓库的 Settings → Secrets and variables → Actions 设置下列 Repository secrets。仅标签触发的发布作业使用这些值，手动演练不读取密钥。
+
+| Secret | 内容 |
+| --- | --- |
+| `CINEISLE_ANDROID_KEYSTORE_BASE64` | 项目专用 keystore 的 Base64 内容 |
+| `CINEISLE_ANDROID_KEY_ALIAS` | 签名密钥别名 |
+| `CINEISLE_ANDROID_STORE_PASSWORD` | keystore 密码 |
+| `CINEISLE_ANDROID_KEY_PASSWORD` | 密钥密码。与 keystore 密码相同时可省略 |
+
+没有配置时保留开发签名。部分配置、签名或验签失败时停止发布。首次改用新密钥时，既有安装仍可能无法覆盖更新。请妥善保管原始密钥、限制发布标签的创建权限，勿提交 keystore、Base64 内容或密码。参考 [Android 签名说明](https://developer.android.com/studio/publish/app-signing) 和 [GitHub Secrets 指南](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)。
 
 ## 开发
 
