@@ -1,10 +1,13 @@
-param([string]$Ffmpeg='ffmpeg.exe',[switch]$SkipBuild,[switch]$VerifyHeadphones)
+param([string]$Ffmpeg='ffmpeg.exe',[switch]$SkipBuild,[switch]$VerifyHeadphones,[switch]$VerifyFloating)
 # Exercise the real media_kit video texture on Windows, without changing Release.
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $player=Join-Path $root 'apps/player'
 $prior=$env:CINE_CHECK_DIR
 $previousRouteCheck=$env:CINE_CHECK_ROUTE
+$previousFloatingCheck=$env:CINE_CHECK_FLOAT
+if($VerifyHeadphones -and $VerifyFloating){throw 'Choose one diagnostic per launch'}
+$env:CINE_CHECK_FLOAT=if($VerifyFloating){'1'}else{'0'}
 $env:CINE_CHECK_ROUTE=if($VerifyHeadphones){'1'}else{'0'}
 $env:CINE_CHECK_DIR=Join-Path $player ('build\local-frame-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $env:CINE_CHECK_DIR|Out-Null
@@ -26,11 +29,13 @@ try{
  $result=Get-Content -LiteralPath $report -Raw|ConvertFrom-Json
  $result
  if($result.ok -ne $true){throw 'Native first-frame check failed'}
+ if($VerifyFloating -and $result.stage -ne 'floating-playback'){throw 'Floating playback not verified'}
  if($VerifyHeadphones -and $result.stage -ne 'native-frame-and-simulated-loss'){
   throw 'Expected real decoder pause and resume checks'
  }
 }finally{
  $env:CINE_CHECK_DIR=$prior
  $env:CINE_CHECK_ROUTE=$previousRouteCheck
+ $env:CINE_CHECK_FLOAT=$previousFloatingCheck
  Pop-Location
 }

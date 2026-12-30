@@ -28,6 +28,15 @@ class PlaybackProgress {
   int get durationMs => duration.inMilliseconds;
 }
 
+enum PlayerSignal {
+  firstFrame,
+  seekFinished,
+  headphonePause,
+  failed,
+  minimized,
+  restored,
+}
+
 typedef ScreenModeCallback = Future<void> Function(bool fullscreen);
 
 /// This request owns one playback route. The source is required for remote
@@ -68,6 +77,7 @@ class PlayerRequest {
     this.replicaFor,
     this.previewCover,
     this.onProgress,
+    this.onSignal,
     this.onPlaybackPriority,
     this.onAttempt,
     this.onDownload,
@@ -136,6 +146,7 @@ class PlayerRequest {
   final Uri? Function(Uri)? replicaFor;
   final Widget? previewCover;
   final ValueChanged<PlaybackProgress>? onProgress;
+  final void Function(PlayerSignal signal, int? value, String? error)? onSignal;
   final ValueChanged<bool>? onPlaybackPriority;
   final ValueChanged<Map<String, dynamic>>? onAttempt;
   final ValueChanged<Episode>? onEpisodeChanged;

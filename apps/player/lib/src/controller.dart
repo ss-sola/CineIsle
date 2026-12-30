@@ -77,7 +77,7 @@ class AppController extends CineIsleController {
               d.videoId == video.videoId &&
               d.lineId == line &&
               d.episodeId == ep &&
-              d.state == DownloadState.completed,
+              d.canPlayOffline,
         ))
       return;
     _selection.prepare(video.sourceId, video.videoId, line, ep);
@@ -98,8 +98,90 @@ class AppController extends CineIsleController {
   Timer? _refreshScores, _networkPoll;
   bool _closed = false, _priority = false, _playing = false;
   SourceSpeedProbe? _probe;
+  CinePlayerWindow? _playerWindow;
   final _lineTimes = LineTimes();
   static const _parallelismKey = 'probe-parallelism-v1';
+  static const _wifiKey = 'downloads-wifi-v1', _logKey = 'local-activity-v1';
+  final _downloadStates = <String, (DownloadState, String?, bool)>{};
+  bool _logSavePending = false, _queueReady = false;
+  bool _hasWifi = false, _offlineNetwork = false, _onMobile = false;
+
+  void _record(ActivityKind kind, {int? value, String? reason}) {
+    if (!_closed && !isDemo)
+      activityLog.add(kind, value: value, reason: reason);
+  }
+
+  void _saveLog() {
+    if (_closed || isDemo || _logSavePending) return;
+    _logSavePending = true;
+    _persist(() async {
+      _logSavePending = false;
+      await db.setSetting(_logKey, activityLog.snapshot());
+    });
+  }
+
+  @override
+  void setAutoResumeWifi(bool value) {
+    if (_closed || value == autoResumeWifi) return;
+    super.setAutoResumeWifi(value);
+    if (_queueReady) _syncDownloads();
+    if (!isDemo) _persist(() => db.setSetting(_wifiKey, value));
+  }
+
+  void _syncDownloads() {
+    final pending = queue.items.where((j) => j.waitingForWifi).toSet();
+    queue.updateNetwork(
+      wifi: _hasWifi,
+      disconnected: _offlineNetwork,
+      autoResume: autoResumeWifi,
+      mobile: _onMobile,
+    );
+    final count = pending
+        .where(
+          (j) =>
+              j.state == DownloadState.queued ||
+              j.state == DownloadState.resolving,
+        )
+        .length;
+    if (count > 0) _record(ActivityKind.resumed, value: count);
+  }
+
+  void _downloadsChanged() {
+    if (_closed) return;
+    if (_queueReady) {
+      final current = queue.items;
+      for (final j in current) {
+        final next = (j.state, j.failure, j.waitingForWifi);
+        final before = _downloadStates[j.id];
+        if (next == before) continue;
+        _downloadStates[j.id] = next;
+        final kind = switch (j.state) {
+          DownloadState.queued =>
+            before == null ? ActivityKind.downloadQueued : null,
+          DownloadState.resolving => null,
+          DownloadState.downloading => ActivityKind.downloading,
+          DownloadState.paused =>
+            j.waitingForWifi && autoResumeWifi
+                ? ActivityKind.waitingWifi
+                : ActivityKind.paused,
+          DownloadState.completed =>
+            j.storedOnly
+                ? ActivityKind.stored
+                : j.failure == null
+                ? ActivityKind.downloaded
+                : ActivityKind.downloadFailed,
+          DownloadState.failed => ActivityKind.downloadFailed,
+        };
+        if (kind != null) _record(kind, reason: j.failure);
+      }
+      if (current.length < _downloadStates.length) {
+        final ids = current.map((j) => j.id).toSet();
+        _downloadStates.removeWhere((k, v) => !ids.contains(k));
+        _record(ActivityKind.downloadRemoved);
+      }
+    }
+    _update();
+  }
 
   @override
   void setProbeParallelism(int value) {
@@ -272,15 +354,24 @@ class AppController extends CineIsleController {
       legacyRoot: Directory('${directory.path}/offline'),
       resolve: _grant,
       transportFactory: downloadTransport ?? HttpsTransport.new,
-      cancelResolution: registry.cancelDownloadResolution,
+      cancelItemResolution: (item) =>
+          registry.cancelDownloadResolution(item.id),
       save: db.saveDownload,
       delete: db.deleteDownload,
-      onChange: _update,
+      onChange: _downloadsChanged,
       enabled: (id) =>
           registry.isEnabled(id) &&
           registry.provider(id).manifest.supportsPlayback,
     );
     await queue.initialize(await db.downloads());
+    for (final j in queue.items) {
+      _downloadStates[j.id] = (j.state, j.failure, j.waitingForWifi);
+    }
+    super.setAutoResumeWifi(await db.preference<bool>(_wifiKey) ?? true);
+    activityLog.restore(await db.preference<Map>(_logKey));
+    activityLog.addListener(_saveLog);
+    _queueReady = true;
+    _record(ActivityKind.started);
     if (supportsLocalProxy) {
       _explicitProxy = await db.preference<bool>(
         'localProxy',
@@ -339,6 +430,16 @@ class AppController extends CineIsleController {
     }
   }
 
+  Future<void> refreshNetwork() async {
+    if (_closed || isDemo || !_queueReady) return;
+    try {
+      _onNetwork(await Connectivity().checkConnectivity());
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  void setNetworkForTest(List<ConnectivityResult> kinds) => _onNetwork(kinds);
+
   void _onNetwork(List<ConnectivityResult> kinds) {
     if (_closed) return;
     const priority = [
@@ -348,7 +449,31 @@ class AppController extends CineIsleController {
       ConnectivityResult.mobile,
     ];
     final next = priority.where(kinds.contains).firstOrNull?.name ?? 'unknown';
-    if (next == _network) return;
+    final connectedWifi = kinds.contains(ConnectivityResult.wifi);
+    final offline =
+        kinds.length == 1 && kinds.contains(ConnectivityResult.none);
+    final cellular =
+        kinds.contains(ConnectivityResult.mobile) && !connectedWifi;
+    if (next == _network &&
+        connectedWifi == _hasWifi &&
+        offline == _offlineNetwork &&
+        cellular == _onMobile)
+      return;
+    _hasWifi = connectedWifi;
+    _offlineNetwork = offline;
+    _onMobile = cellular;
+    _record(
+      offline
+          ? ActivityKind.offline
+          : connectedWifi
+          ? ActivityKind.wifi
+          : cellular
+          ? ActivityKind.mobile
+          : next == 'ethernet'
+          ? ActivityKind.ethernet
+          : ActivityKind.otherNetwork,
+    );
+    if (_queueReady) _syncDownloads();
     if (_network != 'unknown') _probe?.stop();
     _selection.clear();
     _network = next;
@@ -383,7 +508,10 @@ class AppController extends CineIsleController {
   @override
   void dispose() {
     if (_closed) return;
+    activityLog.removeListener(_saveLog);
     _closed = true;
+    _playerWindow?.close();
+    _playerWindow = null;
     _refreshScores?.cancel();
     _cancelCovers();
     _networkPoll?.cancel();
@@ -962,8 +1090,15 @@ class AppController extends CineIsleController {
   Stream<UiSearchGroup> _searchSources(String keyword, Set<String> ids) {
     _detectForRequestedPage(ids.where(webProfiles.contains).firstOrNull);
     final stream = registry.search(keyword, sourceIds: ids);
-    return stream.map(
-      (r) => UiSearchGroup(
+    return stream.map((r) {
+      if (r.error?.code != 'CANCELLED') {
+        _record(
+          r.error == null ? ActivityKind.search : ActivityKind.searchFailed,
+          value: r.data?.items.length,
+          reason: r.error?.code,
+        );
+      }
+      return UiSearchGroup(
         sourceId: r.sourceId,
         errorCode: r.error?.code,
         challenge: canVerify(r.sourceId, r.error) ? r.error : null,
@@ -981,8 +1116,8 @@ class AppController extends CineIsleController {
               year: s.year,
             ),
         ],
-      ),
-    );
+      );
+    });
   }
 
   @override
@@ -1047,6 +1182,7 @@ class AppController extends CineIsleController {
   Future<void> setSourceEnabled(String id, bool enabled) async {
     _selection.clear();
     registry.setEnabled(id, enabled);
+    _record(enabled ? ActivityKind.sourceEnabled : ActivityKind.sourceDisabled);
     if (!enabled) {
       await queue.pauseSource(id);
       await recent.forget(id);
@@ -1146,6 +1282,7 @@ class AppController extends CineIsleController {
     } finally {
       _installing = false;
     }
+    _record(ActivityKind.installed, value: input.length);
     if (supportsLocalProxy) _applyProxy(_explicitProxy ?? _autoProxy);
     _update();
   }
@@ -1161,6 +1298,7 @@ class AppController extends CineIsleController {
     _lineTimes.forget(id);
     await db.setSetting(LineTimes.setting, _lineTimes.snapshot());
     registry.remove(id);
+    _record(ActivityKind.sourceRemoved);
     webProfiles.remove(id);
     await _saveSources();
     if (supportsLocalProxy) _applyProxy(_explicitProxy ?? _autoProxy);
@@ -1334,9 +1472,25 @@ class AppController extends CineIsleController {
     bool offline = false,
     ValueChanged<int?>? requestAnother,
   }) async {
-    if (_playing || _probe != null) return;
+    if (_closed || _probe != null) return;
+    final existing = _playerWindow;
+    if (existing?.floating == true) {
+      final same =
+          existing!.request.sourceId == video.sourceId &&
+          existing.request.detail.id == video.videoId &&
+          (video.lineId == null || existing.session.line.id == video.lineId) &&
+          (video.episodeId == null ||
+              existing.session.current.id == video.episodeId);
+      if (same) {
+        await existing.restore();
+        return;
+      }
+      existing.close();
+    }
+    if (_playing) return;
     final watch = Stopwatch()..start();
     _playing = true;
+    _record(ActivityKind.playing);
     _playbackPriority(true);
     final id = video.sourceId;
     final playbackNetwork = _network;
@@ -1429,7 +1583,7 @@ class AppController extends CineIsleController {
                   j.videoId == d.id &&
                   j.lineId == actual.id &&
                   j.episodeId == e.id &&
-                  j.state == DownloadState.completed,
+                  j.canPlayOffline,
             )
             .firstOrNull;
         final local = job == null ? null : await queue.local(job.id);
@@ -1539,6 +1693,22 @@ class AppController extends CineIsleController {
           }
         },
         onProgress: (p) => _saveProgress(video, d, p),
+        onSignal: (signal, value, code) {
+          final event = switch (signal) {
+            PlayerSignal.firstFrame =>
+              offline ? ActivityKind.localPlayback : ActivityKind.firstFrame,
+            PlayerSignal.failed => ActivityKind.playbackError,
+            PlayerSignal.seekFinished => ActivityKind.seek,
+            PlayerSignal.headphonePause => ActivityKind.headphones,
+            PlayerSignal.minimized => ActivityKind.floating,
+            PlayerSignal.restored => ActivityKind.restored,
+          };
+          _record(
+            event,
+            value: event == ActivityKind.localPlayback ? null : value,
+            reason: code,
+          );
+        },
         onAttempt: (sample) {
           if (_network == playbackNetwork) _recordAttempt(sample);
         },
@@ -1573,16 +1743,37 @@ class AppController extends CineIsleController {
               }
             : null,
       );
-      await Navigator.of(context).push(buildPlayerRoute(request));
+      late final CinePlayerWindow window;
+      window = CinePlayerWindow(
+        request,
+        onClose: () {
+          if (_playerWindow != window) return;
+          _playerWindow = null;
+          _finishPlayback();
+        },
+      );
+      _playerWindow = window;
+      await window.open(context);
+    } on SourceException catch (e) {
+      _record(ActivityKind.playbackError, reason: e.code);
+      rethrow;
     } finally {
-      _selection.released();
-      _selection.clear();
-      registry.cancelPlayback();
-      _playing = false;
-      _playbackPriority(false);
+      // Minimizing returns control to the underlying page. Keep ownership of
+      // the stream and history callbacks until this particular session ends.
+      if (_playerWindow == null && _playing) _finishPlayback();
       await flush();
-      _update();
     }
+  }
+
+  void _finishPlayback() {
+    if (_closed || !_playing) return;
+    _selection.released();
+    _selection.clear();
+    registry.cancelPlayback();
+    _playing = false;
+    _playbackPriority(false);
+    _record(ActivityKind.closed);
+    _update();
   }
 
   Future<TransferGrant> _grant(DownloadItem item) async {
@@ -1602,6 +1793,7 @@ class AppController extends CineIsleController {
           ) ??
           await registry.resolveDownload(
             id,
+            downloadId: item.id,
             videoId: item.videoId,
             lineId: item.lineId,
             episodeId: item.episodeId,
@@ -1609,10 +1801,9 @@ class AppController extends CineIsleController {
       target.validateFor(source.manifest);
       if (target.isExpired(margin: const Duration(seconds: 15)))
         throw const TransferFailure('EXPIRED');
-      if (target.downloadForbidden)
-        throw const TransferFailure('DOWNLOAD_DENIED');
       return TransferGrant.playback(
         url: target.url,
+        allowOfflineKeys: !target.downloadForbidden,
         expiresAt: target.expiresAt,
         skipAds: playbackPreferences.skipAds,
         format: target.type,
@@ -1664,6 +1855,7 @@ class AppController extends CineIsleController {
         workers: d.workers,
         joining: d.joining,
         encrypted: d.encrypted,
+        waitingForWifi: d.waitingForWifi && autoResumeWifi,
         offlineUntil: d.offlineUntil,
         secondsLeft: d.secondsLeft,
         totalBytes: d.total,
@@ -1721,6 +1913,17 @@ class AppController extends CineIsleController {
         await queue.resume(id);
       case UiDownloadAction.remove:
         await queue.remove(id);
+      case UiDownloadAction.verify:
+        try {
+          await queue.verifySaved(id);
+        } on TransferFailure catch (e) {
+          throw SourceException(e.code);
+        }
+        if (context.mounted) {
+          ScaffoldMessenger.maybeOf(
+            context,
+          )?.showSnackBar(const SnackBar(content: Text('文件和索引校验通过，未验证离线播放')));
+        }
       case UiDownloadAction.play:
         final v = download.video;
         final d = await localDetail(v);

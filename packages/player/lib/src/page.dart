@@ -16,6 +16,7 @@ import 'screen_mode.dart';
 import 'session.dart';
 
 part 'transport_controls.dart';
+part 'floating_window.dart';
 
 const _accent = Color(0xff7ae5ce);
 const _panel = Color(0xff0f1927);
@@ -27,12 +28,14 @@ class CinePlayerPage extends StatefulWidget {
   const CinePlayerPage({
     super.key,
     required this.request,
+    this.window,
     this.backendFactory,
     this.headphoneEvents,
     this.mediaFetch,
     this.mobile,
   });
   final PlayerRequest request;
+  final CinePlayerWindow? window;
   @visibleForTesting
   final BackendFactory? backendFactory;
   @visibleForTesting
@@ -75,13 +78,16 @@ class _CinePlayerPageState extends State<CinePlayerPage>
   @override
   void initState() {
     super.initState();
-    _session = PlaybackSession(
-      widget.request,
-      factory: widget.backendFactory,
-      mediaFetch: widget.mediaFetch,
-    );
+    _session =
+        widget.window?.session ??
+        PlaybackSession(
+          widget.request,
+          factory: widget.backendFactory,
+          mediaFetch: widget.mediaFetch,
+        );
     _session.addListener(_changed);
-    if (widget.request.preferences.pauseOnHeadphoneLoss &&
+    if (widget.window == null &&
+        widget.request.preferences.pauseOnHeadphoneLoss &&
         !widget.request.preview &&
         !widget.request.probe) {
       final events =
@@ -99,7 +105,14 @@ class _CinePlayerPageState extends State<CinePlayerPage>
     _locate();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_session.start());
+      if (!mounted) return;
+      final window = widget.window;
+      if (window == null) {
+        unawaited(_session.start());
+      } else {
+        window._startOnce();
+        _scheduleHide();
+      }
     });
   }
 
@@ -109,7 +122,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
     _hide?.cancel();
     unawaited(_routeEvents?.cancel());
     _session.removeListener(_changed);
-    _session.dispose();
+    if (widget.window == null) _session.dispose();
     if (_locked) unawaited(_setMode(false));
     _grid.dispose();
     _focus.dispose();
@@ -224,6 +237,22 @@ class _CinePlayerPageState extends State<CinePlayerPage>
     }
     if (!_full) _locate();
     _scheduleHide();
+  }
+
+  Future<void> _float() async {
+    if (widget.window == null ||
+        _dragging ||
+        _session.loading ||
+        _session.testing)
+      return;
+    _hide?.cancel();
+    if (_locked) {
+      _locked = false;
+      await _setMode(false);
+    }
+    if (!mounted) return;
+    _focus.unfocus();
+    widget.window!._minimize();
   }
 
   void _back() {
@@ -739,6 +768,21 @@ class _CinePlayerPageState extends State<CinePlayerPage>
                   ),
                 ),
               ),
+              if (widget.window != null && !widget.request.probe)
+                IconButton(
+                  key: const Key('player-float'),
+                  tooltip: '悬浮播放',
+                  onPressed: canChange && !s.testing ? _float : null,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 40,
+                    height: 44,
+                  ),
+                  icon: const Icon(
+                    Icons.picture_in_picture_alt_rounded,
+                    size: 21,
+                  ),
+                ),
               if (showDownload)
                 IconButton(
                   key: const Key('download'),

@@ -307,7 +307,7 @@ class PreviewBackend extends PlaybackBackend {
     children: [
       cover ?? const ColoredBox(color: Color(0xff112839)),
       const Align(
-        alignment: Alignment(.95, -.5),
+        alignment: Alignment.center,
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: Colors.black54,

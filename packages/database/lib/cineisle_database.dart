@@ -341,6 +341,7 @@ class CineStore extends GeneratedDatabase {
       'container',
       'indexDigest',
       'offlineUntil',
+      'resumeOnWifi',
       'partCount',
       'partsDone',
     };

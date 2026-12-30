@@ -1,8 +1,8 @@
 part of 'queue.dart';
 
-typedef _SavedPart = ({String file, String hash, int length});
+typedef _SavedPart = ({String file, String hash, int length, bool rawOnly});
 final _partName =
-    RegExp(r'^([a-f0-9]{64})-([0-9]{1,5})-([a-f0-9]{64})\.chunk$');
+    RegExp(r'^([a-f0-9]{64})-([0-9]{1,5})-([a-f0-9]{64})(-raw)?\.chunk$');
 final _pendingName = RegExp(r'^write-[0-9]{1,5}\.tmp$');
 final _shaText = RegExp(r'^[a-f0-9]{64}$');
 
@@ -63,7 +63,8 @@ Future<List<_SavedPart?>> _recoverParts(Directory folder, _SegmentPlan plan,
         length <= 134217728 &&
         (expected == null || length == expected) &&
         (await sha256.bind(item.openRead()).first).toString() == m[3]) {
-      rows[n] = (file: item.path, length: length, hash: m[3]!);
+      rows[n] =
+          (file: item.path, length: length, hash: m[3]!, rawOnly: m[4] != null);
       continue;
     }
     if (!inspectOnly && exact) await item.delete();
@@ -89,7 +90,7 @@ extension _SegmentedJob on DownloadQueue {
       DownloadItem job, int generation, _SegmentPlan plan) async {
     final keys = plan.keys;
     final indexHash = job._mapHash;
-    if (keys == null ||
+    if ((keys == null && plan.offlineIssue == null) ||
         indexHash == null ||
         job._extension != 'hlsenc' ||
         job._digest == null ||
@@ -105,6 +106,7 @@ extension _SegmentedJob on DownloadQueue {
     final raw = jsonDecode(utf8.decode(bytes));
     if (raw is! Map ||
         raw['version'] != 2 ||
+        raw['rawOnly'] == true ||
         raw['plan'] != plan.identity ||
         raw['sha256'] != job.digest) return false;
     String? digest;
@@ -120,11 +122,11 @@ extension _SegmentedJob on DownloadQueue {
     }
     if (digest != job.digest) return false;
     if (!_valid(job, generation)) return true;
-    await keys.persist(hlsVault!, job.id, indexHash);
+    if (keys != null) await keys.persist(hlsVault!, job.id, indexHash);
     if (_valid(job, generation)) {
       job
-        .._offlineUntil = keys.validUntil.millisecondsSinceEpoch
-        .._failure = null
+        .._offlineUntil = keys?.validUntil.millisecondsSinceEpoch
+        .._failure = plan.offlineIssue
         .._state = DownloadState.completed;
     }
     return true;
@@ -132,7 +134,7 @@ extension _SegmentedJob on DownloadQueue {
 
   Future<void> _transferPlan(DownloadItem job, int generation,
       TransferGrant grant, SegmentTransport client, _Planner planner) async {
-    final (plan, whole) = await _wait(planner.build());
+    final (plan, whole) = await _wait(job, planner.build());
     if (!_valid(job, generation)) {
       if (whole != null) await _drop(whole);
       return;
@@ -189,7 +191,7 @@ extension _SegmentedJob on DownloadQueue {
     final team = [
       for (int i = 0; i < concurrency; i++) _PartWorker(client, grant, report)
     ];
-    _lanes = team;
+    _running[job]!.lanes = team;
     Object? error;
     void abort(Object e) {
       error ??= e;
@@ -207,7 +209,12 @@ extension _SegmentedJob on DownloadQueue {
             _valid(job, generation) && error == null && cursor < todo.length) {
           final i = todo[cursor++];
           final file = File('${folder.path}/write-$i.tmp');
-          final request = (number: i, part: plan.parts[i], path: file.path);
+          final request = (
+            number: i,
+            part: plan.parts[i],
+            path: file.path,
+            opaque: plan.extension == 'mediaenc'
+          );
           _PartResult result;
           for (int attempt = 0;; attempt++) {
             if (!_valid(job, generation) || error != null) return;
@@ -220,7 +227,8 @@ extension _SegmentedJob on DownloadQueue {
                   Duration(milliseconds: 220 * (1 << attempt)));
             }
           }
-          final name = '${plan.identity}-$i-${result.hash}.chunk';
+          final suffix = result.rawOnly ? '-raw' : '';
+          final name = '${plan.identity}-$i-${result.hash}$suffix.chunk';
           final finalFile = File('${folder.path}/$name');
           await _checkFolder(folder);
           if (!await DownloadQueue._regular(file) ||
@@ -228,8 +236,12 @@ extension _SegmentedJob on DownloadQueue {
                   FileSystemEntityType.notFound)
             throw const TransferFailure('FILE_IO');
           await file.rename(finalFile.path);
-          saved[i] =
-              (file: finalFile.path, length: result.length, hash: result.hash);
+          saved[i] = (
+            file: finalFile.path,
+            length: result.length,
+            hash: result.hash,
+            rawOnly: result.rawOnly
+          );
           job._bytes += result.length;
           job._done++;
           if (checkpoint.elapsedMilliseconds >= 650 ||
@@ -250,14 +262,14 @@ extension _SegmentedJob on DownloadQueue {
           [for (final (index, worker) in team.indexed) run(worker, index)]);
     } finally {
       await Future.wait(team.map((w) => w.close()));
-      _lanes = const [];
+      _running[job]!.lanes = const [];
       job._workers = 0;
       job._speed = 0;
     }
     if (!_valid(job, generation)) return;
     if (error != null) throw error!;
     if (saved.any((v) => v == null)) throw const TransferFailure('INCOMPLETE');
-    await _wait(planner.verifyPrefix(plan));
+    await _wait(job, planner.verifyPrefix(plan));
     if (!_valid(job, generation)) return;
     job._joining = true;
     _notify();
@@ -314,7 +326,8 @@ extension _SegmentedJob on DownloadQueue {
             length,
             spec.durationUs,
             spec.flags,
-            if (spec.cipher case final cipher?) ...[cipher.slot, cipher.iv]
+            if (plan.extension != 'mediaenc')
+              if (spec.cipher case final cipher?) ...[cipher.slot, cipher.iv]
           ]);
         }
       }
@@ -335,20 +348,35 @@ extension _SegmentedJob on DownloadQueue {
     await DownloadQueue._regular(target, writing: true);
     final map = File('${target.path}.ci-index');
     final previous = await DownloadQueue._regular(map, writing: true);
+    var offlineIssue = plan.offlineIssue;
     if (plan.indexed) {
-      final keys = plan.keys;
+      final rawOnly =
+          job._extension == 'mediaenc' || saved.any((s) => s.rawOnly);
+      if (rawOnly) offlineIssue = 'OFFLINE_ENCRYPTED_ONLY';
+      final keys = rawOnly ? null : plan.keys;
       final bytes = utf8.encode(jsonEncode({
-        'version': keys == null ? 1 : 2,
+        'version': job._extension == 'mediaenc'
+            ? 3
+            : job.encrypted
+                ? 2
+                : 1,
+        if (rawOnly) 'rawOnly': true,
         'size': size,
         'sha256': hash,
         'layout': layout,
-        if (keys != null) 'plan': plan.identity,
+        if (job.encrypted) 'plan': plan.identity,
       }));
       if (bytes.length > 2097152) throw const TransferFailure('TOO_LARGE');
       final mapHash = OfflineHlsKeys.indexDigest(bytes);
       if (keys != null) {
         if (!_valid(job, version)) return;
-        await keys.persist(hlsVault!, job.id, mapHash);
+        try {
+          await keys.persist(hlsVault!, job.id, mapHash);
+        } on TransferFailure catch (e) {
+          if (e.code != 'OFFLINE_KEY_STORAGE' &&
+              e.code != 'OFFLINE_KEY_EXPIRED') rethrow;
+          offlineIssue = e.code;
+        }
         if (!_valid(job, version)) return;
       }
       job._mapHash = mapHash;
@@ -362,9 +390,10 @@ extension _SegmentedJob on DownloadQueue {
         (await output.lastModified()).microsecondsSinceEpoch;
     job
       .._total = size
+      .._offlineUntil = offlineIssue == null ? job._offlineUntil : null
       .._digest = hash
       .._state = DownloadState.completed
-      .._failure = null
+      .._failure = offlineIssue
       .._validator = null;
   }
 }

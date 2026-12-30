@@ -7,26 +7,34 @@ Never _denied() => throw const SourceException('POLICY_DENIED');
 
 /// A small VOD-only DASH profile. The host turns fixed-duration AVC/AAC
 /// segments into local fMP4 HLS, so the decoder never parses an external MPD.
-/// No dynamic manifests, BaseURL, XLink, encryption or template expressions
-/// beyond the literal Number form below.
+/// No dynamic manifests, BaseURL, XLink or variable template expressions.
+/// The player rejects protected manifests. Only an explicit download may
+/// enumerate their opaque segments. Protection metadata is never forwarded.
 String staticDashToHls(
   String source,
   Uri base,
   Uri Function(Uri) register,
-  Uri Function(String) storeList,
-) {
+  Uri Function(String) storeList, {
+  void Function()? onProtectedDownload,
+}) {
+  final archive = onProtectedDownload != null &&
+      source.length <= 65536 &&
+      source.contains('<ContentProtection');
   if (source.length > 65536 ||
       base.hasQuery ||
       base.hasFragment ||
       source.contains('&') ||
       source.contains('\x00') ||
       RegExp(
-        r'<!\s*(?:DOCTYPE|ENTITY|\[)|xlink:|ContentProtection|pssh|xmlns:',
+        archive
+            ? r'<!\s*(?:DOCTYPE|ENTITY|\[)|xlink:|xmlns:(?!cenc\s*=)'
+            : r'<!\s*(?:DOCTYPE|ENTITY|\[)|xlink:|ContentProtection|pssh|xmlns:',
         caseSensitive: false,
       ).hasMatch(source) ||
       '<'.allMatches(source).length > 256) _invalid();
   try {
     final root = XmlDocument.parse(source).rootElement;
+    if (archive) onProtectedDownload();
     void checkChildren(XmlElement e, Set<String> allowed) {
       if (e.childElements.any((n) => !allowed.contains(n.name.qualified)))
         _invalid();
@@ -59,7 +67,11 @@ String staticDashToHls(
     final tracks = <String, String>{};
     int bandwidth = 0;
     for (final set in period.childElements) {
-      checkChildren(set, {'SegmentTemplate', 'Representation'});
+      checkChildren(set, {
+        'SegmentTemplate',
+        'Representation',
+        if (archive) 'ContentProtection'
+      });
       final kind = switch (need(set, 'mimeType')) {
         'video/mp4' => 'video',
         'audio/mp4' => 'audio',
@@ -80,7 +92,8 @@ String staticDashToHls(
       var lowest = 100000001;
       String? path;
       for (final rep in set.findElements('Representation')) {
-        checkChildren(rep, {'AudioChannelConfiguration'});
+        checkChildren(rep,
+            {'AudioChannelConfiguration', if (archive) 'ContentProtection'});
         final id = need(rep, 'id');
         final codec = need(rep, 'codecs');
         if (!RegExp(r'^[a-zA-Z0-9_-]{1,32}(?:/[a-zA-Z0-9_-]{1,32}){0,3}$')

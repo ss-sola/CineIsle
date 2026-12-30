@@ -14,6 +14,8 @@ final class SourceSearchResult {
 }
 
 class _CancelToken {
+  _CancelToken([this.downloadId]);
+  final String? downloadId;
   static final _key = Object();
   static _CancelToken? get current => Zone.current[_key] as _CancelToken?;
   final _done = Completer<void>();
@@ -155,14 +157,11 @@ class SourceRegistry {
     _slots.remove(slot);
   }
 
-  Future<T> _invoke<T>(
-    _Slot slot,
-    Set<_CancelToken> group,
-    Duration deadline,
-    Future<T> Function(SourceProvider) fn,
-  ) async {
+  Future<T> _invoke<T>(_Slot slot, Set<_CancelToken> group, Duration deadline,
+      Future<T> Function(SourceProvider) fn,
+      [String? downloadId]) async {
     if (_disposed || !slot.enabled) throw const SourceException('CANCELLED');
-    final token = _CancelToken();
+    final token = _CancelToken(downloadId);
     slot.tasks.add(token);
     group.add(token);
     try {
@@ -285,14 +284,15 @@ class SourceRegistry {
   // Downloads have a separate cancellation group. Yielding download bandwidth
   // must not abort the very playback request that caused the interruption.
   final _downloads = <_CancelToken>{};
-  void cancelDownloadResolution() {
+  void cancelDownloadResolution([String? downloadId]) {
     for (final token in _downloads) {
-      token.cancel();
+      if (downloadId == null || token.downloadId == downloadId) token.cancel();
     }
   }
 
   Future<MediaTarget> resolveDownload(
     String sourceId, {
+    String? downloadId,
     required String videoId,
     required String lineId,
     required String episodeId,
@@ -303,13 +303,15 @@ class SourceRegistry {
     final slot = _require(sourceId);
     final m = slot.provider.manifest;
     if (!m.supportsPlayback) throw const SourceException('POLICY_DENIED');
-    final target = await _invoke(slot, _downloads, playTimeout,
-        (p) => p.play(videoId: videoId, lineId: lineId, episodeId: episodeId));
+    final target = await _invoke(
+        slot,
+        _downloads,
+        playTimeout,
+        (p) => p.play(videoId: videoId, lineId: lineId, episodeId: episodeId),
+        downloadId);
     target.validateFor(m);
-    // Saving is a host action on the current episode, with its own cancel
-    // group. A site can still explicitly prohibit an offline copy.
-    if (target.downloadForbidden)
-      throw const SourceException('DOWNLOAD_DENIED');
+    // Preserve the provider declaration for the host's format-aware check.
+    // A playlist must be inspected before its encryption state is known.
     return target;
   }
 

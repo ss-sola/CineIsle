@@ -156,36 +156,192 @@ void main() {
       await link.delete();
     }
   });
-  test(
-      'pause all stops the reader before the next job, then resume honors playback priority',
+  test('three independent slots, fourth starts as soon as a slot closes',
       () async {
+    final gates = List.generate(4, (_) => Completer<TransferGrant>());
+    final started = <int>[];
+    final q = await boot(resolve: (j) {
+      final n = int.parse(j.episodeId);
+      started.add(n);
+      return gates[n].future;
+    });
+    final jobs = List.generate(4, (i) => job('$i'));
+    await Future.wait(jobs.map(q.enqueue));
+    await waitFor(() => started.length == 3);
+    expect(started, unorderedEquals([0, 1, 2]));
+    expect(q.runningCount, 3);
+    expect(jobs.last.state, DownloadState.queued);
+    await q.pause(jobs.first.id);
+    await waitFor(() => started.length == 4);
+    expect(started.last, 3);
+    expect(jobs[1].state, DownloadState.resolving);
+    for (final g in gates) {
+      g.complete(grant());
+    }
+    await waitFor(
+        () => jobs.skip(1).every((j) => j.state == DownloadState.completed));
+    expect(jobs.first.state, DownloadState.paused);
+    expect(jobs.first.bytes, 0);
+  });
+
+  test('pause all stops three readers and resume yields to playback', () async {
+    var hold = true;
     final started = <String>[];
     final q = await boot(resolve: (j) async {
       started.add(j.episodeId);
-      if (started.length == 1) return Completer<TransferGrant>().future;
+      if (hold) return Completer<TransferGrant>().future;
       return grant();
     });
-    final jobs = [job('a'), job('b'), job('c')];
+    final jobs = [job('a'), job('b'), job('c'), job('d')];
     for (final j in jobs) {
       await q.enqueue(j);
     }
-    await waitFor(() => started.isNotEmpty);
-    expect(await q.pauseAll(), 3);
-    expect(started, ['a']);
+    await waitFor(() => started.length == 3);
+    expect(await q.pauseAll(), 4);
+    expect(q.runningCount, 0);
     expect(rows.values.every((v) => v['status'] == 'paused'), true);
+    expect(started, unorderedEquals(['a', 'b', 'c']));
+    hold = false;
     q.prioritizePlayback(true);
-    expect(await q.resumePaused(), 3);
+    expect(await q.resumePaused(), 4);
     expect(await q.resumePaused(), 0);
-    expect(started, ['a']);
+    expect(started, hasLength(3));
     expect(jobs.every((j) => j.state == DownloadState.queued), true);
     q.prioritizePlayback(false);
     await waitFor(() => jobs.every((j) => j.state == DownloadState.completed));
-    expect(started, ['a', 'a', 'b', 'c']);
+    expect(started.skip(3), unorderedEquals(['a', 'b', 'c', 'd']));
     expect(await q.pauseAll(), 0);
-    expect(await q.retryFailed(), 0);
     expect(q.items.every((j) => j.bytesPerSecond == 0 && j.secondsLeft == null),
         true);
   });
+
+  test(
+      'lost Wi-Fi pauses all slots, cellular never silently resumes, manual stays paused',
+      () async {
+    var hold = true;
+    final q = await boot(
+        resolve: (j) async =>
+            hold ? Completer<TransferGrant>().future : grant());
+    final jobs = List.generate(4, (i) => job('net$i'));
+    q.updateNetwork(wifi: true, disconnected: false);
+    for (final x in jobs) {
+      await q.enqueue(x);
+    }
+    await waitFor(() => q.runningCount == 3);
+    await q.pause(jobs[1].id);
+    q.updateNetwork(wifi: false, disconnected: false, mobile: true);
+    await waitFor(() => q.runningCount == 0);
+    expect(jobs.every((j) => j.state == DownloadState.paused), true);
+    expect(jobs[1].waitingForWifi, false);
+    expect(jobs.first.waitingForWifi, true);
+    hold = false;
+    q.updateNetwork(wifi: true, disconnected: false, autoResume: false);
+    expect(q.runningCount, 0);
+    q.updateNetwork(wifi: true, disconnected: false);
+    await waitFor(() =>
+        jobs.where((j) => j.state == DownloadState.completed).length == 3);
+    expect(jobs[1].state, DownloadState.paused);
+  });
+
+  test(
+      'restart on Wi-Fi resumes interrupted jobs, skips permissions, disabled and manual jobs',
+      () async {
+    final jobs = List.generate(4, (i) => job('restart$i'));
+    for (final j in jobs) {
+      rows[j.id] = j.toJson();
+    }
+    rows[jobs[0].id]!['status'] = 'downloading';
+    rows[jobs[1].id]!
+      ..['status'] = 'paused'
+      ..remove('resumeOnWifi');
+    rows[jobs[2].id]!
+      ..['status'] = 'failed'
+      ..['resumeOnWifi'] = 1
+      ..['errorCode'] = 'PROTECTED_MEDIA';
+    rows[jobs[3].id]!
+      ..['status'] = 'failed'
+      ..['resumeOnWifi'] = 1
+      ..['errorCode'] = 'TIMEOUT';
+    final q = await boot();
+    q.updateNetwork(wifi: false, disconnected: false, mobile: true);
+    expect(q.runningCount, 0);
+    q.updateNetwork(wifi: true, disconnected: false);
+    await waitFor(() =>
+        q.items.where((j) => j.state == DownloadState.completed).length == 2);
+    expect(q.items[1].state, DownloadState.paused);
+    expect(q.items[2].state, DownloadState.failed);
+    expect(q.items[2].failure, 'PROTECTED_MEDIA');
+  });
+
+  test(
+      'closing active transfers preserves automatic eligibility, manual pause clears it',
+      () async {
+    final one = job('one'), two = job('two');
+    final q = await boot(resolve: (_) => Completer<TransferGrant>().future);
+    await q.enqueue(one);
+    await q.enqueue(two);
+    await q.pause(two.id);
+    await q.close();
+    final next = await boot();
+    expect(next.items.first.waitingForWifi, true);
+    expect(next.items.last.waitingForWifi, false);
+    next.updateNetwork(wifi: true, disconnected: false);
+    await waitFor(() => next.items.first.state == DownloadState.completed);
+    expect(next.items.last.state, DownloadState.paused);
+  });
+
+  test(
+      'three payloads transfer concurrently, pausing one cannot cancel the others',
+      () async {
+    final bodies = <StreamController<List<int>>>[];
+    final q = await boot(serve: (offset, _) async {
+      final body = StreamController<List<int>>();
+      bodies.add(body);
+      return TransferResponse(200, bytes.length, body.stream,
+          etag: '"fixture"');
+    });
+    final jobs = List.generate(4, (i) => job('transfer$i'));
+    for (final j in jobs) {
+      await q.enqueue(j);
+    }
+    await waitFor(
+        () => bodies.length == 3 && bodies.every((s) => s.hasListener));
+    expect(
+        jobs.where((j) => j.state == DownloadState.downloading), hasLength(3));
+    expect(jobs.last.state, DownloadState.queued);
+    await q.pause(jobs[1].id);
+    await waitFor(() =>
+        bodies.length == 4 && bodies.where((s) => s.hasListener).length == 3);
+    for (final c in bodies) {
+      if (c.hasListener) c.add(bytes);
+      await c.close();
+    }
+    await waitFor(() =>
+        jobs.where((j) => j.state == DownloadState.completed).length == 3);
+    expect(jobs[1].state, DownloadState.paused);
+    for (final j in jobs.where((j) => j.state == DownloadState.completed)) {
+      expect(await q.local(j.id, verify: true), isNotNull);
+    }
+  });
+
+  test(
+      'manual pause all cancels pending Wi-Fi resumes and delayed retry timers',
+      () async {
+    final q = await boot(
+        resolve: (_) async => throw const TransferFailure('TIMEOUT'));
+    q.updateNetwork(wifi: true, disconnected: false);
+    final j = job('defer');
+    await q.enqueue(j);
+    await waitFor(() => j.state == DownloadState.failed && q.runningCount == 0);
+    expect(j.waitingForWifi, isTrue);
+    expect(await q.pauseAll(), 1);
+    expect(j.waitingForWifi, isFalse);
+    q.updateNetwork(wifi: false, disconnected: true);
+    q.updateNetwork(wifi: true, disconnected: false);
+    expect(q.runningCount, 0);
+    expect(j.state, DownloadState.paused);
+  });
+
   test('retry failed leaves disabled and manually paused jobs untouched',
       () async {
     final disabled = DownloadItem(

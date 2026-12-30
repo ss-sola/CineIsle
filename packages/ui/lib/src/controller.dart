@@ -1,6 +1,8 @@
 import 'package:cineisle_core/cineisle_core.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'activity.dart';
+
 /// The app owns persistence and playback. The shell only manages routes,
 /// search input, filters, and the currently selected line and episode.
 abstract class CineIsleController extends ChangeNotifier {
@@ -8,6 +10,20 @@ abstract class CineIsleController extends ChangeNotifier {
   List<UiVideo> get history;
   List<UiVideo> get favorites;
   List<UiDownload> get downloads;
+  final activityLog = ActivityLog();
+  bool _autoWifi = true;
+  bool get autoResumeWifi => _autoWifi;
+  void setAutoResumeWifi(bool value) {
+    if (_autoWifi == value) return;
+    _autoWifi = value;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    activityLog.dispose();
+    super.dispose();
+  }
 
   /// Emit one result per source, in arrival order. On cancellation stop work.
   Stream<UiSearchGroup> search(String keyword, {String? sourceId});
@@ -101,6 +117,7 @@ abstract class CineIsleController extends ChangeNotifier {
       downloads.any(
         (d) =>
             d.state == UiDownloadState.completed &&
+            !d.storedOnly &&
             d.video.sameVideo(video) &&
             d.video.lineId == video.lineId &&
             d.video.episodeId == video.episodeId,
@@ -268,7 +285,7 @@ enum UiDownloadState {
 
 enum UiQueueAction { pauseAll, resumePaused, retryFailed }
 
-enum UiDownloadAction { pause, resume, remove, play }
+enum UiDownloadAction { pause, resume, remove, play, verify }
 
 class UiDownload {
   const UiDownload({
@@ -282,6 +299,7 @@ class UiDownload {
     this.workers = 0,
     this.joining = false,
     this.encrypted = false,
+    this.waitingForWifi = false,
     this.offlineUntil,
     this.secondsLeft,
     this.totalBytes,
@@ -293,7 +311,12 @@ class UiDownload {
   final UiDownloadState state;
   final int bytes, bytesPerSecond;
   final int partCount, partsDone, workers;
-  final bool joining, encrypted;
+  final bool joining, encrypted, waitingForWifi;
+  bool get storedOnly =>
+      state == UiDownloadState.completed &&
+      encrypted &&
+      offlineUntil == null &&
+      errorCode != null;
   final DateTime? offlineUntil;
   final int? totalBytes, secondsLeft;
   final String? quality;

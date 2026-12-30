@@ -21,6 +21,7 @@ Future<void> main() async {
   final sw = Stopwatch()..start();
   var ending = false;
   final verifyPause = Platform.environment['CINE_CHECK_ROUTE'] == '1';
+  final verifyFloat = Platform.environment['CINE_CHECK_FLOAT'] == '1';
   final timings = <String, int>{};
   Timer? limit;
   Future<void> finish(bool success, String stage) async {
@@ -62,12 +63,15 @@ Future<void> main() async {
       lineId: 'l',
       episodeId: 'e1',
       localFile: (_) async => file.uri,
-      onEpisodeChanged: verifyPause
+      onEpisodeChanged: verifyPause || verifyFloat
           ? null
           : (_) => unawaited(finish(true, 'native-frame')),
       onProgress: (_) {},
     );
-    if (verifyPause) {
+    if (verifyFloat) {
+      await _checkFloating(request, timings);
+      await finish(true, 'floating-playback');
+    } else if (verifyPause) {
       await _checkPause(request, timings, sw);
       await finish(true, 'native-frame-and-simulated-loss');
     } else {
@@ -144,5 +148,82 @@ Future<void> _checkPause(
     await WidgetsBinding.instance.endOfFrame;
     session.dispose();
     await channel.invokeMethod<void>('cancel');
+  }
+}
+
+Future<void> _checkFloating(
+  PlayerRequest request,
+  Map<String, int> timings,
+) async {
+  final nav = GlobalKey<NavigatorState>();
+  final window = CinePlayerWindow(request, onClose: () {});
+  final session = window.session;
+  runApp(
+    MaterialApp(
+      navigatorKey: nav,
+      home: const Scaffold(body: Text('Test page')),
+    ),
+  );
+  await WidgetsBinding.instance.endOfFrame;
+  final shown = window.open(nav.currentState!.overlay!.context);
+  Future<void> waitFor(bool Function() ready) async {
+    final deadline = Stopwatch()..start();
+    while (!ready()) {
+      if (deadline.elapsedMilliseconds > 8000)
+        throw TimeoutException('No native frame');
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+  }
+
+  Future<void> press(String key) async {
+    VoidCallback? action;
+    void visit(Element element) {
+      final w = element.widget;
+      if (w is IconButton && w.key == Key(key)) action = w.onPressed;
+      if (action == null) element.visitChildren(visit);
+    }
+
+    visit(nav.currentContext! as Element);
+    if (action == null) throw StateError('Button not shown');
+    action!();
+    await WidgetsBinding.instance.endOfFrame;
+    await Future<void>.delayed(const Duration(milliseconds: 240));
+  }
+
+  try {
+    await waitFor(
+      () =>
+          session.visible?.hasVisualFrame == true &&
+          session.position.inMilliseconds >= 420,
+    );
+    final backend = session.visible!;
+    timings['beforeMs'] = session.position.inMilliseconds;
+    await press('player-float');
+    await shown;
+    await waitFor(
+      () =>
+          window.floating &&
+          session.position.inMilliseconds >= timings['beforeMs']! + 430,
+    );
+    if (!identical(session.visible, backend))
+      throw StateError('Playback session replaced');
+    timings['floatingMs'] = session.position.inMilliseconds;
+    await press('floating-toggle');
+    await waitFor(() => !backend.playing);
+    await press('floating-toggle');
+    await waitFor(() => backend.playing);
+    await press('floating-restore');
+    await waitFor(
+      () =>
+          !window.floating &&
+          backend.position.inMilliseconds >= timings['floatingMs']! + 700,
+    );
+    timings['restoredMs'] = backend.position.inMilliseconds;
+    if (!identical(session.visible, backend) || !backend.hasVisualFrame)
+      throw StateError('Lost video surface');
+    await press('back');
+    await waitFor(() => window.closed);
+  } finally {
+    window.close();
   }
 }

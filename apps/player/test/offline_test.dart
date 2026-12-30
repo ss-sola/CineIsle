@@ -21,6 +21,67 @@ SourceManifest manifest() => SourceManifest.fromJson({
   'capabilities': ['search', 'detail', 'play', 'download'],
 });
 void main() {
+  test(
+    'one cancelled download cannot interrupt a neighboring resolver',
+    () async {
+      final m = manifest();
+      final waitFirst = Completer<void>(), waitSecond = Completer<void>();
+      bool otherCancelled = false;
+      final registry = SourceRegistry(
+        providers: [
+          HttpSourceProvider(
+            manifest: m,
+            post: (u, p) async {
+              final cancel = SourceRegistry.currentCancellation!;
+              if (p['episodeId'] == 'first') {
+                waitFirst.complete();
+                await cancel;
+              } else {
+                cancel.then((_) {
+                  otherCancelled = true;
+                });
+                await waitSecond.future;
+              }
+              return {
+                'kind': 'media',
+                'type': 'mp4',
+                'url': 'https://media.example.org/clear.mp4',
+                'downloadAllowed': false,
+              };
+            },
+          ),
+        ],
+      );
+      final a = registry.resolveDownload(
+        m.id,
+        videoId: 'v',
+        lineId: 'l',
+        episodeId: 'first',
+        downloadId: 'a',
+      );
+      final b = registry.resolveDownload(
+        m.id,
+        videoId: 'v',
+        lineId: 'l',
+        episodeId: 'second',
+        downloadId: 'b',
+      );
+      final rejected = expectLater(
+        a,
+        throwsA(
+          isA<SourceException>().having((e) => e.code, 'code', 'CANCELLED'),
+        ),
+      );
+      await waitFirst.future;
+      registry.cancelDownloadResolution('a');
+      await rejected;
+      waitSecond.complete();
+      final result = await b;
+      expect(otherCancelled, false);
+      expect(result.downloadForbidden, true);
+      registry.dispose();
+    },
+  );
   test('download resolution yields to playback without cancelling the playback request', () async {
     final m = manifest();
     final playing = Completer<void>(), ready = Completer<void>();

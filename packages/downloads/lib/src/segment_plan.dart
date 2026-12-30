@@ -33,7 +33,14 @@ typedef _RelatedPlan = ({String identity, Map<int, int> index});
 
 final class _SegmentPlan {
   _SegmentPlan(this.parts, this.extension,
-      {this.total, this.prefix, this.tag, this.related, this.keys}) {
+      {this.total,
+      this.prefix,
+      this.tag,
+      this.related,
+      this.keys,
+      this.offlineIssue,
+      List<String> protectedLists = const [],
+      List<Uri> keyRefs = const []}) {
     if (parts.isEmpty || parts.length > _limitParts) _invalidIndex();
     // URLs, signed parameters and validators never enter a checkpoint.
     // Rotating signatures do not invalidate an otherwise identical VOD.
@@ -41,6 +48,15 @@ final class _SegmentPlan {
         .startChunkedConversion(_DigestSink((d) => identity = d.toString()));
     digest.add(
         utf8.encode(jsonEncode([extension, total, prefix, tag, parts.length])));
+    // A ciphertext-only transfer has no reusable credentials. Bind its
+    // partials to the exact references, separately from authorized plans.
+    if (offlineIssue != null) {
+      digest.add(utf8.encode(jsonEncode(
+          ['encrypted-cache', for (final ref in keyRefs) ref.toString()])));
+    }
+    if (protectedLists.isNotEmpty) {
+      digest.add(utf8.encode(jsonEncode(['opaque', ...protectedLists])));
+    }
     final material = keys;
     if (material != null) {
       digest.add(utf8.encode("HLS-AES-128/${material.length}"));
@@ -65,6 +81,7 @@ final class _SegmentPlan {
   final List<_Part> parts;
   final _RelatedPlan? related;
   final OfflineHlsKeys? keys;
+  final String? offlineIssue;
   final String extension;
   final int? total;
   final String? prefix, tag;
@@ -127,6 +144,9 @@ final class _Planner {
       {this.resuming = false, this.hasVault = false});
   final bool hasVault;
   final _keySlots = <Uri, int>{};
+  // Only fingerprints of protected manifests enter a resume identity.
+  // No credentials, key identifiers or license URLs enter the archive.
+  final _protectedLists = <String>[];
   bool _noCache = false, _closed = false;
   OfflineHlsKeys? _keys;
   void close() {
@@ -206,7 +226,46 @@ final class _Planner {
     await _list(grant.url, result, false, 0);
     if (result.isEmpty || !result.any((s) => !s.audio && !s.init))
       _invalidIndex();
-    _keys = await _loadKeys();
+    String? offlineIssue;
+    final archive = _protectedLists.isNotEmpty;
+    if (archive) {
+      offlineIssue = 'OFFLINE_ENCRYPTED_ONLY';
+    } else if (_keySlots.isNotEmpty) {
+      // A playback key may be unavailable for offline use. Only retain the
+      // original encrypted bytes; never grant local playback in this state.
+      if (_noCache) {
+        offlineIssue = 'OFFLINE_KEY_NOT_CACHEABLE';
+      } else if (!hasVault) {
+        offlineIssue = 'OFFLINE_KEY_STORAGE';
+      } else if (!grant.allowOfflineKeys) {
+        offlineIssue = 'OFFLINE_KEY_NOT_GRANTED';
+      } else {
+        try {
+          _keys = await _loadKeys();
+        } on TransferFailure catch (e) {
+          if (e.code.startsWith('OFFLINE_')) {
+            offlineIssue = e.code;
+          } else if (const {
+            'NOT_FOUND',
+            'UNAVAILABLE',
+            'EXPIRED',
+            'INCOMPLETE',
+            'RATE_LIMITED',
+            'TIMEOUT'
+          }.contains(e.code)) {
+            offlineIssue = 'OFFLINE_KEY_MISSING';
+          } else {
+            rethrow;
+          }
+        } on SocketException {
+          offlineIssue = 'OFFLINE_KEY_MISSING';
+        } on TimeoutException {
+          offlineIssue = 'OFFLINE_KEY_MISSING';
+        } on HttpException {
+          offlineIssue = 'OFFLINE_KEY_MISSING';
+        }
+      }
+    }
     if (_closed) {
       _keys?.close();
       throw const TransferFailure('CANCELLED');
@@ -217,15 +276,20 @@ final class _Planner {
     return (
       _SegmentPlan(
           result,
-          _keys != null
-              ? 'hlsenc'
-              : split
-                  ? 'media'
-                  : mp4
-                      ? 'mp4'
-                      : 'ts',
+          archive
+              ? 'mediaenc'
+              : _keySlots.isNotEmpty
+                  ? 'hlsenc'
+                  : split
+                      ? 'media'
+                      : mp4
+                          ? 'mp4'
+                          : 'ts',
           related: _related,
           keys: _keys,
+          offlineIssue: offlineIssue,
+          protectedLists: _protectedLists,
+          keyRefs: offlineIssue == null ? const [] : _keySlots.keys.toList(),
           total: known ? result.fold<int>(0, (n, p) => n + p.expected!) : null),
       null
     );
@@ -269,7 +333,8 @@ final class _Planner {
       }
       if (depth == 0 && grant.format == 'dash') {
         try {
-          text = staticDashToHls(text, base, (u) {
+          final manifest = text;
+          text = staticDashToHls(manifest, base, (u) {
             grant.check(u, fragment: true);
             return u;
           }, (s) {
@@ -277,6 +342,9 @@ final class _Planner {
                 Uri(scheme: 'cine-internal', path: '/${_embedded.length}');
             _embedded[key] = s;
             return key;
+          }, onProtectedDownload: () {
+            _protectedLists
+                .add(sha256.convert(utf8.encode(manifest)).toString());
           });
         } on SourceException catch (e) {
           throw TransferFailure(e.code);
@@ -312,13 +380,19 @@ final class _Planner {
     final variants = <({int rate, Uri uri, String? audio})>[];
     final tags = <String, _KeyTag?>{};
     BigInt sequence = BigInt.zero;
-    bool sawSequence = false, sawMedia = false;
+    bool sawSequence = false, sawMedia = false, protectedList = false;
     final sound = <String, Uri>{};
     String? variant;
     for (final line in lines) {
       if (line.startsWith('#EXT-X-KEY:') ||
           line.startsWith('#EXT-X-SESSION-KEY:')) {
-        final tag = _parseEncryption(line, (raw) => resolve(raw));
+        _KeyTag? tag;
+        try {
+          tag = _parseEncryption(line, (raw) => resolve(raw));
+        } on TransferFailure catch (error) {
+          if (error.code != 'PROTECTED_MEDIA') rethrow;
+          protectedList = true;
+        }
         if (line.startsWith('#EXT-X-KEY:')) tags[line] = tag;
       } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
         final value = line.substring('#EXT-X-MEDIA-SEQUENCE:'.length).trim();
@@ -353,6 +427,9 @@ final class _Planner {
       }
     }
     if (variant != null) _invalidIndex();
+    if (protectedList) {
+      _protectedLists.add(sha256.convert(utf8.encode(text)).toString());
+    }
     if (variants.isNotEmpty) {
       if (sawMedia || tags.isNotEmpty) _invalidIndex();
       final best = variants.reduce((a, b) => a.rate >= b.rate ? a : b);
@@ -451,6 +528,7 @@ final class _Planner {
     // Validate the original list first, including all encryption declarations.
     // Retain the original index only for matching a pre-filter checkpoint.
     if (_keySlots.isNotEmpty ||
+        _protectedLists.isNotEmpty ||
         grant.format != 'hls' ||
         audio ||
         before != 0 ||

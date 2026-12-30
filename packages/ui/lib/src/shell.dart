@@ -5,6 +5,7 @@ import 'package:cineisle_core/cineisle_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'activity.dart';
 import 'controller.dart';
 
 part 'catalog.dart';
@@ -16,6 +17,7 @@ part 'detail.dart';
 part 'downloads.dart';
 part 'common.dart';
 part 'settings.dart';
+part 'activity_view.dart';
 part 'search.dart';
 
 const _fallback = <String>[

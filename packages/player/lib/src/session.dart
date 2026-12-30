@@ -797,6 +797,9 @@ final class PlaybackSession extends ChangeNotifier {
           TimeoutException _ => 'TIMEOUT',
           _ => 'UNAVAILABLE',
         };
+        if (!request.probe && code != 'CANCELLED' && code != 'USER_SKIPPED') {
+          request.onSignal?.call(PlayerSignal.failed, null, code);
+        }
         guard.abort();
         _guard = null;
         if (guard.resolving) request.cancelResolve?.call();
@@ -1114,6 +1117,11 @@ final class PlaybackSession extends ChangeNotifier {
       });
       request.onActiveMedia?.call(item.choice.line, item.episode, item.target);
       request.onEpisodeChanged?.call(item.episode);
+      request.onSignal?.call(
+        PlayerSignal.firstFrame,
+        item.attempt.firstFrameMs,
+        null,
+      );
       _save();
     }
     _update();
@@ -1184,6 +1192,7 @@ final class PlaybackSession extends ChangeNotifier {
                 _error != null)))
       return;
     _routePaused = true;
+    request.onSignal?.call(PlayerSignal.headphonePause, null, null);
     _userPaused = true;
     _resumeOnFailure = false;
     _continuation.reset(dismiss: true);
@@ -1262,6 +1271,11 @@ final class PlaybackSession extends ChangeNotifier {
   void _settled(_SeekState move) {
     if (!move.live) return;
     PublicHttp.mark('seek-presented', move.clock.elapsedMilliseconds);
+    request.onSignal?.call(
+      PlayerSignal.seekFinished,
+      move.clock.elapsedMilliseconds,
+      null,
+    );
     move.owner.gateway?.seekPresented();
     _endSeek();
     _recordState();

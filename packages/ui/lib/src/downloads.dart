@@ -324,11 +324,13 @@ class _DownloadsState extends State<_Downloads> {
   Widget _summary(List<UiDownload> jobs) {
     final active = jobs
         .where(
-          (j) => const {
-            UiDownloadState.downloading,
-            UiDownloadState.resolving,
-            UiDownloadState.queued,
-          }.contains(j.state),
+          (j) =>
+              j.waitingForWifi ||
+              const {
+                UiDownloadState.downloading,
+                UiDownloadState.resolving,
+                UiDownloadState.queued,
+              }.contains(j.state),
         )
         .length;
     bool enabled(UiDownload j) =>
@@ -339,6 +341,16 @@ class _DownloadsState extends State<_Downloads> {
         .length;
     final failed = jobs
         .where((j) => j.state == UiDownloadState.failed && enabled(j))
+        .length;
+    final running = jobs
+        .where(
+          (job) =>
+              job.state == UiDownloadState.downloading ||
+              job.state == UiDownloadState.resolving,
+        )
+        .length;
+    final queued = jobs
+        .where((job) => job.state == UiDownloadState.queued)
         .length;
     final size = jobs.fold<int>(0, (bytes, j) => bytes + j.bytes);
     final progress = jobs
@@ -362,6 +374,11 @@ class _DownloadsState extends State<_Downloads> {
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          if (!finished && running + queued > 0)
+            Text(
+              '同时下载 $running/3${queued > 0 ? " · 排队 $queued" : ""}',
+              style: const TextStyle(fontSize: 13, color: _secondary),
+            ),
           if (size > 0)
             Text(
               finished ? '占用 ${_bytes(size)}' : '已下载 ${_bytes(size)}',
@@ -601,12 +618,26 @@ class _JobState extends State<_Job> {
         '暂停',
         UiDownloadAction.pause,
       ),
-      UiDownloadState.paused => ('已暂停', '继续', UiDownloadAction.resume),
+      UiDownloadState.paused => (
+        job.waitingForWifi ? '等待 Wi-Fi' : '已暂停',
+        '继续',
+        UiDownloadAction.resume,
+      ),
+      UiDownloadState.completed
+          when job.storedOnly && job.errorCode == 'OFFLINE_ENCRYPTED_ONLY' =>
+        ('已保存', _busy ? '校验中' : '校验文件', UiDownloadAction.verify),
+      UiDownloadState.completed when job.storedOnly => (
+        '已保存',
+        '更新授权',
+        UiDownloadAction.resume,
+      ),
       UiDownloadState.completed => ('已完成', '播放', UiDownloadAction.play),
       UiDownloadState.failed => ('下载失败', '重试', UiDownloadAction.resume),
     };
     final enabled = _sourceOf(widget.app, v.sourceId)?.enabled == true;
-    final disabled = !done && (!enabled || !widget.app.canDownload(v));
+    final disabled =
+        (!done || job.storedOnly && action != UiDownloadAction.verify) &&
+        (!enabled || !widget.app.canDownload(v));
     String licenseLabel(DateTime date) {
       final local = date.toLocal();
       String digits(int n) => n.toString().padLeft(2, '0');
@@ -616,7 +647,10 @@ class _JobState extends State<_Job> {
 
     final caption = [
       _sourceName(widget.app, v.sourceId),
-      if (job.encrypted) '加密离线 · 仅限本机',
+      if (job.storedOnly)
+        '密文已保存 · 离线播放未验证'
+      else if (job.encrypted)
+        '加密离线 · 仅限本机',
       if (done && job.offlineUntil != null) licenseLabel(job.offlineUntil!),
       if (job.quality?.isNotEmpty == true) job.quality,
       if (!done && job.partCount > 0) '分片 ${job.partsDone}/${job.partCount}',
@@ -663,7 +697,12 @@ class _JobState extends State<_Job> {
             ),
           ],
         ),
-        if (job.state == UiDownloadState.failed && job.errorCode != null)
+        if (job.storedOnly)
+          Text(
+            _message(job.errorCode!),
+            style: const TextStyle(color: Color(0xffffc48b)),
+          )
+        else if (job.state == UiDownloadState.failed && job.errorCode != null)
           Text(
             job.errorCode == 'PROTECTED_MEDIA' && job.partsDone > 0
                 ? '上次清单含受保护内容。已保留分片，点「重试」重新核对本集清单。'
@@ -691,8 +730,18 @@ class _JobState extends State<_Job> {
       spacing: 6,
       alignment: WrapAlignment.end,
       children: [
+        if (job.storedOnly && action != UiDownloadAction.verify)
+          IconButton(
+            tooltip: '校验文件',
+            key: ValueKey('download-${job.id}-verify'),
+            icon: const Icon(Icons.fact_check_outlined),
+            onPressed: _busy || widget.app.changingQueue
+                ? null
+                : () => _action(UiDownloadAction.verify),
+          ),
         OutlinedButton.icon(
           icon: Icon(switch (action) {
+            UiDownloadAction.verify => Icons.fact_check_outlined,
             UiDownloadAction.pause => Icons.pause_rounded,
             UiDownloadAction.play => Icons.play_arrow_rounded,
             _ => Icons.refresh_rounded,

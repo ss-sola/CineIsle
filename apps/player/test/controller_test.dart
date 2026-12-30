@@ -9,6 +9,7 @@ import 'package:cineisle_database/cineisle_database.dart';
 import 'package:cineisle_plugin_engine/cineisle_plugin_engine.dart';
 import 'package:cineisle_ui/cineisle_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 
 SourceManifest manifest(String id) => SourceManifest(
   id: 'org.example.$id',
@@ -20,6 +21,35 @@ SourceManifest manifest(String id) => SourceManifest(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('logging and Wi-Fi opt-out survive closing and reopening the local database', () async {
+    final dir = await Directory.systemTemp.createTemp('cine-offline-log-');
+    addTearDown(() => dir.delete(recursive: true));
+    Future<AppController> open() =>
+        AppController.open(dir, installationDirectory: dir);
+    final first = await open();
+    expect(first.autoResumeWifi, isTrue);
+    first.setNetworkForTest([ConnectivityResult.wifi]);
+    first.setAutoResumeWifi(false);
+    first.activityLog.add(
+      ActivityKind.stored,
+      reason: 'OFFLINE_CACHE_UNSPECIFIED',
+    );
+    first.activityLog.setEnabled(false);
+    await first.close();
+    final next = await open();
+    expect(next.autoResumeWifi, isFalse);
+    expect(next.activityLog.enabled, isFalse);
+    expect(
+      next.activityLog.entries.any((e) => e.kind == ActivityKind.wifi),
+      isTrue,
+    );
+    expect(next.activityLog.entries.first.reason, 'OFFLINE_CACHE_UNSPECIFIED');
+    next.activityLog.clear();
+    await next.close();
+    final last = await open();
+    expect(last.activityLog.entries, isEmpty);
+    await last.close();
+  });
 
   test(
     'preferences survive restart, including opt-out and last audible volume',

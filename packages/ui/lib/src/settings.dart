@@ -117,7 +117,16 @@ class _SettingsPage extends StatelessWidget {
                             ],
                           ],
                         );
-                        final playback = _PlaybackSettings(app: app);
+                        final playback = Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _PlaybackSettings(app: app),
+                            const SizedBox(height: 22),
+                            _DownloadSettings(app: app),
+                            const SizedBox(height: 22),
+                            _ActivitySettings(app: app),
+                          ],
+                        );
                         return ListView(
                           key: const PageStorageKey('settings-list'),
                           padding: EdgeInsets.fromLTRB(

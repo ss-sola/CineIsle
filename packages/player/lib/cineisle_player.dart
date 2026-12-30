@@ -18,7 +18,7 @@ export 'src/line_choice.dart'
         playbackChoices,
         LineTiming,
         fastestLine;
-export 'src/page.dart' show CinePlayerPage;
+export 'src/page.dart' show CinePlayerPage, CinePlayerWindow;
 export 'src/screen_mode.dart' show MobileScreenMode;
 
 /// Must be called after WidgetsFlutterBinding.ensureInitialized().

@@ -112,4 +112,127 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.android),
     timeout: const Timeout(Duration(seconds: 60)),
   );
+
+  testWidgets(
+    'in-app floating view, settings and private logs on a phone',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final root = Directory.systemTemp.createTempSync('cine-float-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final app = (await t.runAsync(
+        () =>
+            AppController.open(root, preview: true, fixtures: fixtureSources()),
+      ))!;
+      final video =
+          (await app.search('葬送的芙莉莲', sourceId: 'cc.yhdmtv.web').first)
+              .items
+              .first;
+      final detail = await app.detail(video);
+      final view = GlobalKey();
+      final theme = cineIsleTheme();
+      await t.pumpWidget(
+        RepaintBoundary(
+          key: view,
+          child: MaterialApp(
+            theme: theme.copyWith(
+              textTheme: theme.textTheme.apply(
+                fontFamily: 'Microsoft YaHei UI',
+              ),
+            ),
+            debugShowCheckedModeBanner: false,
+            home: CineIsleShell(controller: app),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Future<void> snapshot(String name) async {
+        final boundary =
+            view.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        await t.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1);
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          await Directory('build/screenshots').create(recursive: true);
+          await File('build/screenshots/$name.png')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+
+      Future<void> tap(String key) async {
+        final control = find.byKey(Key(key));
+        await t.ensureVisible(control);
+        await t.pump();
+        await t.tap(control);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 350));
+      }
+
+      var returned = false;
+      final route = app.play(
+        t.element(find.byType(CineIsleShell)),
+        video,
+        detail: detail,
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+      route.then((_) {
+        returned = true;
+      });
+      for (int i = 0; i < 8; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+      }
+      expect(
+        t.widget<IconButton>(find.byKey(const Key('player-float'))).onPressed,
+        isNotNull,
+      );
+      await tap('player-float');
+      for (int i = 0; i < 24 && !returned; i++) {
+        await t.pump(const Duration(milliseconds: 30));
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+      }
+      expect(
+        returned,
+        isTrue,
+        reason: 'Restore underlying app navigation after minimizing',
+      );
+      expect(find.byKey(const Key('floating-player')), findsOneWidget);
+      await snapshot('floating-player');
+      await tap('open-settings');
+      expect(find.byKey(const Key('settings-page')), findsOneWidget);
+      expect(find.byKey(const Key('floating-player')), findsOneWidget);
+      await tap('floating-restore');
+      expect(find.byKey(const Key('player-float')), findsOneWidget);
+      await tap('back');
+      app.activityLog.add(ActivityKind.wifi);
+      app.activityLog.add(ActivityKind.resumed, value: 3);
+      app.activityLog.add(
+        ActivityKind.stored,
+        reason: 'OFFLINE_CACHE_UNSPECIFIED',
+      );
+      app.activityLog.add(ActivityKind.floating);
+      app.activityLog.add(ActivityKind.restored);
+      await t.ensureVisible(find.byKey(const Key('settings-view-logs')));
+      await t.pump(const Duration(milliseconds: 280));
+      await snapshot('download-settings');
+      await tap('settings-view-logs');
+      await snapshot('activity-log');
+      expect(find.textContaining('离线播放未验证'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      app.dispose();
+      await t.pump();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
 }

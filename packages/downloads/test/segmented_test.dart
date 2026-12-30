@@ -23,9 +23,11 @@ DownloadItem _job() => DownloadItem(
     title: '示例',
     sourceName: '网站',
     episodeLabel: '第一集');
-TransferGrant _grant([String type = 'hls', bool skipAds = true]) =>
+TransferGrant _grant(
+        [String type = 'hls', bool skipAds = true, bool allowKeys = true]) =>
     TransferGrant.playback(
         skipAds: skipAds,
+        allowOfflineKeys: allowKeys,
         manifest: _manifest,
         url: Uri.parse(
             'https://cdn.example.org/data.${type == 'hls' ? 'm3u8' : type == 'dash' ? 'mpd' : 'mp4'}?token=must-not-persist'),
@@ -159,11 +161,13 @@ void main() {
   Future<DownloadQueue> boot(SegmentTransport Function() create,
       {String type = 'hls',
       bool skipAds = true,
+      bool allowKeys = true,
+      TransferGrant? customGrant,
       OfflineHlsVault? vault}) async {
     final q = DownloadQueue(
         root: dir,
         hlsVault: vault,
-        resolve: (_) async => _grant(type, skipAds),
+        resolve: (_) async => customGrant ?? _grant(type, skipAds, allowKeys),
         save: (k, json) async {
           rows[k] = json;
         },
@@ -270,17 +274,179 @@ void main() {
     expect(requests, isNot(contains('/low.m3u8')));
   });
 
-  for (final (label, tag, code) in [
-    ('SAMPLE-AES', '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="x"', 'PROTECTED_MEDIA'),
+  for (final (label, tag) in [
+    ('sample encryption', '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="x"'),
     (
-      'DRM',
-      '$encrypted,KEYFORMAT="com.apple.streamingkeydelivery"',
-      'PROTECTED_MEDIA'
+      'protected URI',
+      '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://opaque/asset",KEYFORMAT="com.apple.streamingkeydelivery"'
     ),
+    ('DRM session', '#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="session"'),
     (
-      'DRM session',
-      '#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="foo"',
-      'PROTECTED_MEDIA'
+      'mixed protection',
+      '$encrypted\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="keys/drm"'
+    ),
+  ]) {
+    test(
+        '$label saves only original bytes and can verify them without a license or network',
+        () async {
+      final reads = <String>[];
+      final vault = _Vault();
+      final bytes = _ts(77);
+      final q = await boot(
+          () => _Mock((u, s, e, t) async {
+                reads.add(u.path);
+                if (u.path.endsWith('.m3u8'))
+                  return _reply(utf8.encode(
+                      '#EXTM3U\n$tag\n#EXTINF:2,\nclip.ts\n#EXT-X-ENDLIST\n'));
+                return _reply(bytes);
+              }),
+          vault: vault);
+      final item = await complete(q);
+      expect(item.state, DownloadState.completed);
+      expect(item.failure, 'OFFLINE_ENCRYPTED_ONLY');
+      expect(item.storedOnly, isTrue);
+      expect(item.canPlayOffline, isFalse);
+      expect(reads, ['/data.m3u8', '/clip.ts']);
+      expect(vault.entries, isEmpty);
+      final file = File('${dir.path}/${item.id}.mediaenc');
+      expect(await file.readAsBytes(), bytes);
+      final index = File('${file.path}.ci-index');
+      final metadata = await index.readAsString();
+      expect(jsonDecode(metadata)['rawOnly'], isTrue);
+      for (final text in ['keys/', 'sensitive', 'ticket=', '://', 'session']) {
+        expect(metadata, isNot(contains(text)));
+      }
+      await q.close();
+      final restored = await boot(() => _Mock(
+          (u, s, e, t) async => fail('local check must not use network')));
+      expect(restored.items.single.storedOnly, isTrue);
+      expect(await restored.local(item.id), isNull);
+      expect(restored.completedLine(item.sourceId, item.videoId, item.lineId),
+          isEmpty);
+      await restored.verifySaved(item.id);
+      final changed = Uint8List.fromList(bytes)..[9] = 0;
+      await file.writeAsBytes(changed);
+      await expectLater(
+          restored.verifySaved(item.id),
+          throwsA(isA<TransferFailure>()
+              .having((e) => e.code, 'code', 'FILE_DAMAGED')));
+      await file.writeAsBytes(bytes);
+      await index.writeAsString('{}');
+      await expectLater(
+          restored.verifySaved(item.id),
+          throwsA(isA<TransferFailure>()
+              .having((e) => e.code, 'code', 'FILE_DAMAGED')));
+      await restored.remove(item.id);
+      expect(await file.exists(), isFalse);
+      expect(await index.exists(), isFalse);
+    });
+  }
+
+  test(
+      'static DASH archive downloads only init and media, no license or playback',
+      () async {
+    const mpd =
+        r"""<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static" mediaPresentationDuration="PT4S">
+      <Period><AdaptationSet mimeType="video/mp4">
+       <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011"><cenc:pssh>private-data</cenc:pssh></ContentProtection>
+       <SegmentTemplate duration="4" timescale="1" startNumber="1" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/seg-$Number$.m4s"/>
+       <Representation id="v" bandwidth="1000" codecs="avc1.64001E"/>
+      </AdaptationSet></Period></MPD>""";
+    final grant = TransferGrant.playback(
+        manifest: _manifest,
+        url: Uri.parse('https://cdn.example.org/data.mpd'),
+        format: 'dash');
+    final paths = <String>[];
+    final q = await boot(
+        () => _Mock((u, s, e, t) async {
+              paths.add(u.path);
+              if (u.path.endsWith('.mpd')) return _reply(utf8.encode(mpd));
+              return _reply(_mp4(301));
+            }),
+        type: 'dash',
+        customGrant: grant);
+    final item = await complete(q);
+    expect(item.failure, 'OFFLINE_ENCRYPTED_ONLY');
+    expect(
+        paths, unorderedEquals(['/data.mpd', '/v/init.mp4', '/v/seg-1.m4s']));
+    expect(item.bytes, 602);
+    await q.verifySaved(item.id);
+    expect(await q.local(item.id), isNull);
+    final index = File('${dir.path}/${item.id}.mediaenc.ci-index');
+    expect(await index.readAsString(), isNot(contains('private-data')));
+  });
+
+  for (final (label, directive, storage, code) in [
+    ('no secure storage', '', false, 'OFFLINE_KEY_STORAGE'),
+    (
+      'playlist prohibits caching',
+      '#EXT-X-ALLOW-CACHE:NO\n',
+      true,
+      'OFFLINE_KEY_NOT_CACHEABLE'
+    ),
+  ]) {
+    test('$label saves AES ciphertext without a key request', () async {
+      final reads = <String>[];
+      final q = await boot(
+          () => _Mock((u, s, e, t) async {
+                reads.add(u.path);
+                if (u.path.endsWith('.m3u8'))
+                  return _reply(utf8.encode(
+                      '#EXTM3U\n$directive$encrypted\n#EXTINF:2,\nclip.ts\n#EXT-X-ENDLIST\n'));
+                return _reply(List.filled(48, 19));
+              }),
+          vault: storage ? _Vault() : null);
+      final item = await complete(q);
+      expect(item.failure, code);
+      expect(item.state, DownloadState.completed);
+      expect(item.storedOnly, isTrue);
+      expect(reads, ['/data.m3u8', '/clip.ts']);
+      await q.verifySaved(item.id);
+      expect(await q.local(item.id), isNull);
+    });
+  }
+
+  test('restricted media response retains only original data, never a key',
+      () async {
+    final vault = _Vault();
+    final q = await boot(
+        () => _Mock((u, s, e, t) async {
+              if (u.path.endsWith('.m3u8'))
+                return _reply(utf8.encode(
+                    '#EXTM3U\n$encrypted\n#EXTINF:2,\nclip.ts\n#EXT-X-ENDLIST\n'));
+              if (u.path.startsWith('/keys/')) return _credential();
+              return TransferResponse(200, 48, Stream.value(List.filled(48, 3)),
+                  cacheControl: 'no-store');
+            }),
+        vault: vault);
+    final item = await complete(q);
+    expect(item.state, DownloadState.completed);
+    expect(item.failure, 'OFFLINE_ENCRYPTED_ONLY');
+    expect(vault.entries, isEmpty);
+    await q.verifySaved(item.id);
+    expect(await q.local(item.id), isNull);
+  });
+
+  test(
+      'protected playlist cannot convert a server denial into a successful file',
+      () async {
+    final q = await boot(() => _Mock((u, s, e, t) async {
+          if (u.path.endsWith('.m3u8'))
+            return _reply(utf8.encode(
+                '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://asset"\n#EXTINF:2,\nclip.ts\n#EXT-X-ENDLIST\n'));
+          return const TransferResponse(403, 0, Stream.empty());
+        }));
+    final item = await complete(q);
+    expect(item.state, DownloadState.failed);
+    expect(item.failure, 'EXPIRED');
+    expect(await File('${dir.path}/${item.id}.mediaenc').exists(), isFalse);
+  });
+
+  for (final (label, tag, code) in [
+    (
+      'malformed protected URI',
+      '#EXT-X-KEY:METHOD=SAMPLE-AES',
+      'INVALID_PLAYLIST'
     ),
     ('missing URI', '#EXT-X-KEY:METHOD=AES-128', 'INVALID_PLAYLIST'),
     ('duplicate IV', '$encrypted,IV=0x1,IV=0x2', 'INVALID_PLAYLIST'),
@@ -299,11 +465,6 @@ void main() {
       'private key host',
       '#EXT-X-KEY:METHOD=AES-128,URI="https://127.0.0.1/private"',
       'POLICY_DENIED'
-    ),
-    (
-      'explicitly non-cacheable playlist',
-      '#EXT-X-ALLOW-CACHE:NO\n$encrypted',
-      'OFFLINE_KEY_NOT_CACHEABLE'
     ),
   ]) {
     test('Reject $label before any media or key request', () async {
@@ -329,16 +490,16 @@ void main() {
       16,
       'OFFLINE_KEY_NOT_CACHEABLE'
     ),
-    ('no-cache', 'no-cache', null, null, 16, 'OFFLINE_KEY_NOT_CACHEABLE'),
-    ('no lifetime', null, null, null, 16, 'OFFLINE_KEY_NOT_CACHEABLE'),
-    ('expired age', 'max-age=5', null, '10', 16, 'OFFLINE_KEY_NOT_CACHEABLE'),
+    ('no-cache', 'no-cache', null, null, 16, 'OFFLINE_REVALIDATION'),
+    ('no lifetime', null, null, null, 16, 'OFFLINE_CACHE_UNSPECIFIED'),
+    ('expired age', 'max-age=5', null, '10', 16, 'OFFLINE_CACHE_EXPIRED'),
     (
       'expired date',
       null,
       'Sun, 06 Nov 1994 08:49:37 GMT',
       null,
       16,
-      'OFFLINE_KEY_NOT_CACHEABLE'
+      'OFFLINE_CACHE_EXPIRED'
     ),
     ('wrong key size', 'max-age=60', null, null, 15, 'OFFLINE_KEY_INVALID'),
     ('bad cipher length', 'max-age=60', null, null, 16, 'INVALID_FRAGMENT'),
@@ -355,14 +516,76 @@ void main() {
                   return _credential(
                       cache: cache, expires: expires, age: age, length: length);
                 reads++;
-                return _reply(List.filled(17, 3));
+                return _reply(
+                    List.filled(code == 'INVALID_FRAGMENT' ? 17 : 32, 3));
               }),
           vault: vault);
-      expect((await complete(q)).failure, code);
-      expect(reads, code == 'INVALID_FRAGMENT' ? 1 : 0);
+      final item = await complete(q);
+      expect(item.failure, code);
+      expect(reads, 1);
       expect(vault.entries, isEmpty);
+      if (code != 'INVALID_FRAGMENT') {
+        expect(item.state, DownloadState.completed);
+        expect(item.storedOnly, true);
+        expect(item.offlineUntil, isNull);
+        expect(
+            q.hasCompleted(
+                item.sourceId, item.videoId, item.lineId, item.episodeId),
+            false);
+        expect(await q.local(item.id), isNull);
+        expect(
+            q.completedLine(item.sourceId, item.videoId, item.lineId), isEmpty);
+        expect(DownloadItem.fromJson(item.toJson()).storedOnly, true);
+        final cached = File('${dir.path}/${item.id}.hlsenc');
+        expect(await cached.readAsBytes(), List.filled(32, 3));
+        await q.resume(item.id);
+        await _wait(() => item.state == DownloadState.completed);
+        expect(reads, 1);
+        await q.remove(item.id);
+        expect(await cached.exists(), false);
+      } else {
+        expect(item.state, DownloadState.failed);
+      }
     });
   }
+
+  test(
+      'lack of offline key access never triggers a key request or plaintext playback',
+      () async {
+    final vault = _Vault();
+    final reads = <String>[];
+    final q = await boot(
+        () => _Mock((u, s, e, t) async {
+              reads.add(u.path);
+              if (u.path.endsWith('.m3u8'))
+                return _reply(utf8.encode(
+                    '#EXTM3U\n$encrypted\n#EXTINF:2,\nclip.ts\n#EXT-X-ENDLIST\n'));
+              return _reply(List.filled(48, 5));
+            }),
+        vault: vault,
+        allowKeys: false);
+    final j = await complete(q);
+    expect(j.state, DownloadState.completed);
+    expect(j.failure, 'OFFLINE_KEY_NOT_GRANTED');
+    expect(j.storedOnly, true);
+    expect(reads, ['/data.m3u8', '/clip.ts']);
+    expect(vault.entries, isEmpty);
+    expect(await q.local(j.id), isNull);
+  });
+
+  test('ordinary clear VOD can be saved without requesting key storage',
+      () async {
+    final q = await boot(
+        () => _Mock((u, s, e, t) async => u.path.endsWith('.m3u8')
+            ? _reply(utf8.encode(_vod(2)))
+            : _reply(_ts(2))),
+        vault: _Vault(),
+        allowKeys: false);
+    final j = await complete(q);
+    expect(j.canPlayOffline, true);
+    expect(j.storedOnly, false);
+    expect(await q.local(j.id), isNotNull);
+  });
 
   test('Expired AES grants renew without re-reading matching encrypted media',
       () async {
@@ -473,11 +696,15 @@ void main() {
     vault.entries[item.id] = record;
     clear = true;
     await q.resume(item.id);
-    await _wait(
-        () => item.state == DownloadState.completed && vault.entries.isEmpty);
+    await _wait(() => item.state == DownloadState.completed);
+    await q.close();
+    expect(vault.entries, isEmpty);
     expect(await file.exists(), isFalse);
     expect(await File('${file.path}.ci-index').exists(), isFalse);
-    expect((await q.local(item.id))!.path, endsWith('.ts'));
+    final restarted = await boot(
+        () => _Mock((u, s, e, t) async => fail('unexpected network')),
+        vault: vault);
+    expect((await restarted.local(item.id))!.path, endsWith('.ts'));
   });
   for (final changed in [false, true]) {
     test('AES checkpoint binds credential and IV, key changed=$changed',
@@ -532,7 +759,7 @@ void main() {
   }
   for (final oldSkip in [false, true]) {
     test(
-        'manual retry verifies compatible original/edited checkpoints after a protected reply, oldSkip=$oldSkip',
+        'manual retry verifies compatible original/edited checkpoints after an unsafe key URI, oldSkip=$oldSkip',
         () async {
       final list = _vod(12).replaceFirst('#EXTINF:2.0,\npart2.ts',
           '#EXT-X-DISCONTINUITY\n#EXTINF:2,\nspot/0.ts\n#EXTINF:2,\nspot/1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.0,\npart2.ts');
@@ -542,7 +769,7 @@ void main() {
             if (u.path.endsWith('.m3u8')) {
               final data = phase == 1
                   ? list.replaceFirst('#EXTM3U',
-                      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="access"')
+                      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://127.0.0.1/access"')
                   : list;
               return _reply(utf8.encode(data));
             }
@@ -553,8 +780,7 @@ void main() {
             if (stage == 0 && idx >= 6 && idx < 100) {
               await Future<void>.delayed(const Duration(milliseconds: 350));
             }
-            if (stage == 1)
-              fail('protected manifest must not start fragment reads');
+            if (stage == 1) fail('unsafe host must not start fragment reads');
             if (stage == 2) requested.add(idx);
             return _reply(_ts(idx));
           });
@@ -585,7 +811,7 @@ void main() {
       final denied = await boot(fixture, skipAds: !oldSkip);
       await denied.resume(job.id);
       await _wait(() => denied.items.single.state == DownloadState.failed);
-      expect(denied.items.single.failure, 'PROTECTED_MEDIA');
+      expect(denied.items.single.failure, 'POLICY_DENIED');
       expect(denied.items.single.partsDone, saved);
       expect(
           await folder
@@ -750,11 +976,6 @@ void main() {
   });
   for (final (name, text, code) in [
     ('live', '#EXTM3U\n#EXTINF:3,\na.ts\n', 'LIVE_MEDIA'),
-    (
-      'protected',
-      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:3,\na.ts\n#EXT-X-ENDLIST\n',
-      'PROTECTED_MEDIA'
-    ),
     (
       'private',
       '#EXTM3U\n#EXTINF:2,\nhttps://127.0.0.1/secret\n#EXT-X-ENDLIST\n',

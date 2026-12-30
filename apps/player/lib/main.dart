@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cineisle_player/cineisle_player.dart';
@@ -29,12 +30,13 @@ class CineIsleApp extends StatefulWidget {
   State<CineIsleApp> createState() => _CineIsleAppState();
 }
 
-class _CineIsleAppState extends State<CineIsleApp> {
+class _CineIsleAppState extends State<CineIsleApp> with WidgetsBindingObserver {
   late Future<AppController> _future;
   AppController? _app;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _future = _open();
   }
 
@@ -54,7 +56,13 @@ class _CineIsleAppState extends State<CineIsleApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_app?.refreshNetwork());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _app?.dispose();
     super.dispose();
   }

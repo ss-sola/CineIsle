@@ -459,6 +459,133 @@ class _LibraryHost extends _Host {
 }
 
 void main() {
+  test(
+    'log entries are bounded and do not retain a raw failure, URI or keyword',
+    () {
+      final log = ActivityLog();
+      for (var i = 0; i < 232; i++) {
+        log.add(ActivityKind.firstFrame, value: i);
+      }
+      const secret = 'https://example.org/test?token=secret-private-query';
+      log.add(ActivityKind.playbackError, reason: secret);
+      expect(log.entries, hasLength(200));
+      expect(log.entries.first.reason, 'UNKNOWN');
+      expect(
+        log.snapshot().toString(),
+        isNot(contains('secret-private-query')),
+      );
+      final copy = ActivityLog()..restore(log.snapshot());
+      expect(copy.entries.first.reason, 'UNKNOWN');
+      expect(copy.entries[1].value, 231);
+      copy.setEnabled(false);
+      copy.clear();
+      copy.add(ActivityKind.closed);
+      expect(copy.entries, isEmpty);
+      copy.restore({
+        'entries': [
+          {'k': 'downloadFailed', 't': 10000, 'r': secret},
+          {'k': 'fake', 't': 40, 'r': secret},
+        ],
+      });
+      expect(copy.entries.single.reason, 'UNKNOWN');
+      expect(copy.snapshot().toString(), isNot(contains(secret)));
+      log.dispose();
+      copy.dispose();
+    },
+  );
+
+  for (final size in const [Size(320, 568), Size(1024, 720)]) {
+    testWidgets('Wi-Fi and log controls, filter and clear at $size', (t) async {
+      final c = await _boot(t, size: size);
+      c.activityLog.add(ActivityKind.firstFrame, value: 726);
+      c.activityLog.add(
+        ActivityKind.stored,
+        reason: 'OFFLINE_CACHE_UNSPECIFIED',
+      );
+      await _press(t, _id('open-settings'));
+      await _press(t, _id('settings-wifi-downloads'));
+      expect(c.autoResumeWifi, false);
+      await _press(t, _id('settings-logging'));
+      expect(c.activityLog.enabled, false);
+      await _press(t, _id('settings-view-logs'));
+      expect(_id('activity-page'), findsOneWidget);
+      expect(find.textContaining('726 毫秒'), findsOneWidget);
+      expect(find.textContaining('未提供授权缓存期限'), findsOneWidget);
+      await _press(t, _id('log-filter-download'));
+      expect(find.textContaining('726 毫秒'), findsNothing);
+      expect(find.textContaining('未提供授权缓存期限'), findsOneWidget);
+      await _press(t, _id('activity-clear'));
+      await _press(t, find.widgetWithText(FilledButton, '清空'));
+      expect(c.activityLog.entries, isEmpty);
+      expect(find.text('暂无日志'), findsOneWidget);
+      await _press(t, _id('activity-back'));
+      expect(_id('settings-page'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+  testWidgets('ciphertext-only downloads do not claim verified playback', (
+    t,
+  ) async {
+    final c = await _boot(
+      t,
+      host: _Host()
+        ..downloads = [
+          const UiDownload(
+            id: 'only',
+            video: _v,
+            state: UiDownloadState.completed,
+            encrypted: true,
+            errorCode: 'OFFLINE_CACHE_UNSPECIFIED',
+            bytes: 3200,
+            totalBytes: 3200,
+          ),
+        ],
+      size: const Size(320, 568),
+    );
+    await _press(t, _nav('downloads'));
+    await _press(t, find.text('已完成 1'));
+    expect(find.textContaining('离线播放未验证'), findsOneWidget);
+    expect(find.text('播放'), findsNothing);
+    await _press(t, find.byTooltip('校验文件'));
+    await _press(t, find.text('更新授权'));
+    expect(c.actions, [UiDownloadAction.verify, UiDownloadAction.resume]);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'protected media offers only local integrity checking even with no plugin',
+    (t) async {
+      final c = await _boot(
+        t,
+        host: _Host()
+          ..downloads = [
+            const UiDownload(
+              id: 'opaque',
+              video: UiVideo(
+                title: '示例',
+                sourceId: 'org.removed',
+                videoId: 'opaque',
+              ),
+              state: UiDownloadState.completed,
+              encrypted: true,
+              errorCode: 'OFFLINE_ENCRYPTED_ONLY',
+              bytes: 3200,
+              totalBytes: 3200,
+            ),
+          ],
+        size: const Size(320, 568),
+      );
+      await _press(t, _nav('downloads'));
+      await _press(t, find.text('已完成 1'));
+      expect(find.textContaining('离线播放未验证'), findsOneWidget);
+      expect(find.text('播放'), findsNothing);
+      expect(find.text('更新授权'), findsNothing);
+      await _press(t, find.text('校验文件'));
+      expect(c.actions, [UiDownloadAction.verify]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'a previously blocked partial episode offers manual retry and keeps the checkpoint',
     (t) async {

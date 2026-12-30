@@ -24,6 +24,13 @@ _KeyTag? _parseEncryption(String line, Uri Function(String) resolve) {
     return null;
   }
   if (attrs['METHOD'] == null) _invalidIndex();
+  final uri = attrs['URI'];
+  if (uri == null ||
+      uri.length < 3 ||
+      !uri.startsWith('"') ||
+      !uri.endsWith('"')) {
+    _invalidIndex();
+  }
   if (attrs['METHOD'] != 'AES-128' ||
       (attrs['KEYFORMAT'] ?? '"identity"') != '"identity"' ||
       (attrs['KEYFORMATVERSIONS'] ?? '"1"') != '"1"' ||
@@ -34,14 +41,9 @@ _KeyTag? _parseEncryption(String line, Uri Function(String) resolve) {
             'URI',
             'IV'
           }.contains(k))) {
+    // The downloader can preserve a protected representation as opaque
+    // bytes. Never resolve a license URI or pass its metadata to a worker.
     throw protected;
-  }
-  final uri = attrs['URI'];
-  if (uri == null ||
-      uri.length < 3 ||
-      !uri.startsWith('"') ||
-      !uri.endsWith('"')) {
-    _invalidIndex();
   }
   final iv = attrs['IV'];
   if (iv != null && !RegExp(r'^0[xX][0-9a-fA-F]{1,32}$').hasMatch(iv))
@@ -55,17 +57,19 @@ _KeyTag? _parseEncryption(String line, Uri Function(String) resolve) {
 /// skew. Do not turn an online session into a perpetual offline license.
 DateTime _keyExpiry(TransferResponse response, DateTime? grantEnd) {
   const denied = TransferFailure('OFFLINE_KEY_NOT_CACHEABLE');
+  const invalid = TransferFailure('OFFLINE_CACHE_INVALID');
+  const expired = TransferFailure('OFFLINE_CACHE_EXPIRED');
   final now = DateTime.now().toUtc();
   final directives =
       response.cacheControl?.toLowerCase().split(',') ?? const [];
   final deadlines = <DateTime>[];
   final age = int.tryParse(response.age?.trim() ?? '0');
-  if (age == null || age < 0 || age > 2147483647) throw denied;
+  if (age == null || age < 0 || age > 2147483647) throw invalid;
   DateTime parseDate(String value) {
     try {
       return HttpDate.parse(value);
     } catch (_) {
-      throw denied;
+      throw invalid;
     }
   }
 
@@ -73,24 +77,27 @@ DateTime _keyExpiry(TransferResponse response, DateTime? grantEnd) {
   final elapsed = max(age, now.difference(server).inSeconds);
   for (final value in directives) {
     final name = value.split('=').first.trim();
-    if (name == 'no-store' || name == 'no-cache') throw denied;
+    if (name == 'no-store') throw denied;
+    if (name == 'no-cache') throw const TransferFailure('OFFLINE_REVALIDATION');
     if (name != 'max-age') continue;
     final m = RegExp(r'^max-age\s*=\s*(?:"([0-9]+)"|([0-9]+))$')
         .firstMatch(value.trim());
-    if (m == null) throw denied;
+    if (m == null) throw invalid;
     final seconds = int.tryParse((m[1] ?? m[2])!);
-    if (seconds == null || seconds <= elapsed || seconds > 2147483647)
-      throw denied;
+    if (seconds == null || seconds > 2147483647) throw invalid;
+    if (seconds == 0) throw const TransferFailure('OFFLINE_REVALIDATION');
+    if (seconds <= elapsed) throw expired;
     deadlines.add(now.add(Duration(seconds: seconds - elapsed)));
   }
   if (response.expires != null) {
     final lifetime = parseDate(response.expires!).difference(server).inSeconds;
     deadlines.add(now.add(Duration(seconds: lifetime - elapsed)));
   }
-  if (deadlines.isEmpty) throw denied;
+  if (deadlines.isEmpty)
+    throw const TransferFailure('OFFLINE_CACHE_UNSPECIFIED');
   if (grantEnd != null) deadlines.add(grantEnd.toUtc());
   final until = deadlines.reduce((a, b) => a.isBefore(b) ? a : b);
-  if (!until.isAfter(now)) throw denied;
+  if (!until.isAfter(now)) throw expired;
   return until;
 }
 
@@ -108,10 +115,7 @@ extension _KeyPlanning on _Planner {
     );
   }
 
-  Future<OfflineHlsKeys?> _loadKeys() async {
-    if (_keySlots.isEmpty) return null;
-    if (!hasVault) throw const TransferFailure('PROTECTED_MEDIA');
-    if (_noCache) throw const TransferFailure('OFFLINE_KEY_NOT_CACHEABLE');
+  Future<OfflineHlsKeys> _loadKeys() async {
     final keys = <Uint8List>[];
     DateTime? until;
     try {

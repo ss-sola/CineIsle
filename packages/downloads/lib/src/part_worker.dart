@@ -1,7 +1,7 @@
 part of 'queue.dart';
 
-typedef _PartResult = ({int length, String hash});
-typedef _WriteRequest = ({int number, _Part part, String path});
+typedef _PartResult = ({int length, String hash, bool rawOnly});
+typedef _WriteRequest = ({int number, _Part part, String path, bool opaque});
 typedef _WorkerConfig = ({
   SendPort output,
   TransferGrant grant,
@@ -84,9 +84,6 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
         : reply.range != null) {
       throw const TransferFailure('INVALID_RESPONSE');
     }
-    if (part.cipher != null && reply.forbidsStorage) {
-      throw const TransferFailure('OFFLINE_KEY_NOT_CACHEABLE');
-    }
     if (reply.length > 134217728) throw const TransferFailure('TOO_LARGE');
     if (const {
       'text/html',
@@ -136,7 +133,14 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
         range != null && size != range.to - range.from + 1)
       throw const TransferFailure('INCOMPLETE');
     final first = prefix.takeBytes();
-    if (part.cipher != null) {
+    if (request.opaque) {
+      // Sample encryption leaves container headers in place. Other full
+      // segment formats do not. Never accept a manifest or an error page.
+      if (_looksLikeErrorPage(first) ||
+          (!_validFragment(first, part) && (size < 16 || size % 16 != 0))) {
+        throw const TransferFailure('INVALID_FRAGMENT');
+      }
+    } else if (part.cipher != null) {
       // The trusted HLS backend handles decryption at playback. The worker
       // writes only ciphertext and must not classify it as clear MPEG-TS.
       if (size % 16 != 0 || _looksLikeErrorPage(first)) {
@@ -149,7 +153,11 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
     await out.close();
     out = null;
     ok = true;
-    return (length: size, hash: hash!);
+    return (
+      length: size,
+      hash: hash!,
+      rawOnly: part.cipher != null && reply.forbidsStorage
+    );
   } finally {
     if (out != null) await out.close();
     if (!ok && await DownloadQueue._regular(target)) await target.delete();
