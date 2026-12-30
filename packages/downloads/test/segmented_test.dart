@@ -190,6 +190,163 @@ void main() {
     return item;
   }
 
+  test(
+      'a playing HLS job continues during startup and a distant seek jumps the queue',
+      () async {
+    final calls = <int>[];
+    final gates = List.generate(12, (_) => Completer<void>());
+    addTearDown(() {
+      for (final g in gates) {
+        if (!g.isCompleted) g.complete();
+      }
+    });
+    final q = await boot(() => _Mock((u, s, e, t) async {
+          if (u.path.endsWith('.m3u8')) return _reply(utf8.encode(_vod(12)));
+          final i = int.parse(RegExp(r'part(\d+)').firstMatch(u.path)![1]!);
+          calls.add(i);
+          await gates[i].future;
+          return _reply(_ts(i));
+        }));
+    final job = _job();
+    final view =
+        q.playbackFor(job.sourceId, job.videoId, job.lineId, job.episodeId);
+    final entry = _grant().url;
+    Uri segment(int index) => entry.resolve('part$index.ts?ticket=temporary');
+    q.prioritizePlayback(true, playing: view);
+    await q.enqueue(job);
+    await _wait(() => calls.length == 4);
+    expect(job.state, DownloadState.downloading);
+    expect(await view.playlist(entry, entry), isNotNull);
+    expect(await view.read(entry, segment(0), wait: Duration.zero), isNull);
+    final waiting =
+        view.read(entry, segment(10), wait: const Duration(seconds: 3));
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    gates[0].complete();
+    await _wait(() => calls.length > 4);
+    expect(calls[4], 10);
+    gates[10].complete();
+    expect((await waiting)!.bytes, _ts(10));
+    expect(job.partsDone, lessThan(12));
+    final first = await view.read(entry, segment(0), start: 15, end: 50);
+    expect(first!.bytes, _ts(0).sublist(15, 51));
+    expect(first.total, _ts(0).length);
+    expect(await view.read(entry.replace(query: 'other'), segment(0)), isNull);
+    expect(await view.read(entry, segment(0).replace(query: 'other')), isNull);
+    expect(
+        await q
+            .playbackFor(job.sourceId, job.videoId, 'other', job.episodeId)
+            .read(entry, segment(0)),
+        isNull);
+    for (final gate in gates) {
+      if (!gate.isCompleted) gate.complete();
+    }
+    await _wait(() => q.runningCount == 0);
+    expect(job.state, DownloadState.completed);
+    expect(calls.toSet(), hasLength(12));
+    expect(calls, hasLength(12));
+    expect((await view.read(entry, segment(10)))!.bytes, _ts(10));
+    expect(await q.local(job.id, verify: true), isNotNull);
+    await q.remove(job.id);
+    expect(await view.read(entry, segment(0)), isNull);
+  });
+
+  test(
+      'byte-range HLS reads only the requested slice and never invents a resource length',
+      () async {
+    final body = [..._ts(10), ..._ts(11)];
+    final gate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    final q = await boot(() => _Mock((u, s, e, t) async {
+          if (u.path.endsWith('.m3u8'))
+            return _reply(utf8.encode(
+                '#EXTM3U\n#EXTINF:2,\n#EXT-X-BYTERANGE:2256@0\ntwo.ts\n#EXTINF:2,\n#EXT-X-BYTERANGE:2256\ntwo.ts\n#EXTINF:2,\nhold.ts\n#EXT-X-ENDLIST\n'));
+          if (u.path.endsWith('/hold.ts')) {
+            await gate.future;
+            return _reply(_ts(12));
+          }
+          return _partial(body, s!, e);
+        }));
+    final job = _job();
+    final view =
+        q.playbackFor(job.sourceId, job.videoId, job.lineId, job.episodeId);
+    final entry = _grant().url;
+    final uri = entry.resolve('two.ts');
+    await q.enqueue(job);
+    await _wait(() => job.partsDone == 2);
+    final block = await view.read(entry, uri, start: 2256, end: 4511);
+    expect(block!.bytes, _ts(11));
+    expect(block.total, 4512);
+    expect(await view.read(entry, uri), isNull);
+    expect(await view.read(entry, uri, start: 2200, end: 2400), isNull);
+    gate.complete();
+    await _wait(() => q.runningCount == 0);
+    expect(
+        (await view.read(entry, uri, start: 2256, end: 4511))!.bytes, _ts(11));
+  });
+
+  test(
+      'pause wakes an in-flight read without resuming it or exposing temporary writes',
+      () async {
+    final wait = Completer<void>();
+    addTearDown(() {
+      if (!wait.isCompleted) wait.complete();
+    });
+    final q = await boot(() => _Mock((u, s, e, t) async {
+          if (u.path.endsWith('.m3u8')) return _reply(utf8.encode(_vod(6)));
+          if (!u.path.endsWith('part0.ts')) await wait.future;
+          return _reply(_ts(1));
+        }));
+    final job = _job();
+    final entry = _grant().url;
+    final view =
+        q.playbackFor(job.sourceId, job.videoId, job.lineId, job.episodeId);
+    await q.enqueue(job);
+    await _wait(() => job.partsDone == 1);
+    final reader = view.read(entry, entry.resolve('part4.ts?ticket=temporary'),
+        wait: const Duration(seconds: 30));
+    final paused = q.pause(job.id);
+    expect(await reader.timeout(const Duration(seconds: 1)), isNull);
+    wait.complete();
+    await paused;
+    expect(job.state, DownloadState.paused);
+    expect(await view.read(entry, entry.resolve('part0.ts?ticket=temporary')),
+        isNull);
+  });
+
+  test(
+      'single-stream MP4 shares only the written prefix and survives a final rename',
+      () async {
+    final data = _mp4(80000);
+    final input = StreamController<List<int>>();
+    final q = await boot(
+        () => _Mock((u, s, e, t) async =>
+            TransferResponse(200, data.length, input.stream, etag: '"sample"')),
+        type: 'mp4');
+    final job = _job();
+    final entry = _grant('mp4').url;
+    final reader =
+        q.playbackFor(job.sourceId, job.videoId, job.lineId, job.episodeId);
+    await q.enqueue(job);
+    input.add(data.sublist(0, 29000));
+    await _wait(() => job.bytes == 29000);
+    final prefix = await reader.read(entry, entry);
+    expect(prefix!.bytes, data.take(29000));
+    expect(prefix.total, data.length);
+    expect(await reader.read(entry, entry, start: 40000, wait: Duration.zero),
+        isNull);
+    final suffix = reader.read(entry, entry, start: null, end: 40);
+    input.add(data.sublist(29000));
+    await input.close();
+    await _wait(
+        () => job.state == DownloadState.completed && q.runningCount == 0);
+    expect((await suffix)!.bytes, data.sublist(data.length - 40));
+    final finalBlock = await reader.read(entry, entry, start: 133, end: 249);
+    expect(finalBlock!.bytes, data.sublist(133, 250));
+    expect(finalBlock.validator, prefix.validator);
+  });
+
   const encrypted =
       '#EXT-X-KEY:METHOD=AES-128,URI="keys/first?ticket=sensitive"';
   test(

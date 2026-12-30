@@ -165,7 +165,13 @@ final class PlaybackSession extends ChangeNotifier {
   LineChoice get selection =>
       _active?.choice ?? _loading ?? _failed ?? _initial;
   LineChoice? get pending => _loading;
+
+  /// The target of user actions can differ from the last frame on screen
+  /// while switching episodes or failing over to a different line.
+  /// If the switch fails, the surviving picture owns these actions again.
+  LineChoice get requestedChoice => _loading ?? selection;
   int? get requestedNumber {
+    // Finding an alternate source still targets the failed episode.
     final c = _loading ?? (_error == null ? null : _failed) ?? selection;
     final n = episodeNumber(c.episode);
     if (n == null ||
@@ -360,6 +366,8 @@ final class PlaybackSession extends ChangeNotifier {
           ? _pending?.target != null ||
                 (_pending == null && request.source != null)
           : remote);
+  DownloadItem? get currentDownload =>
+      (loading ? _pending : _active)?.gateway?.currentDownload;
   int get bytesPerSecond =>
       (loading ? _pending : _active)?.gateway?.bytesPerSecond ?? 0;
   Duration get bufferedPosition {
@@ -898,6 +906,9 @@ final class PlaybackSession extends ChangeNotifier {
       attempt.excluded = true;
       guard.stopTimers();
     }
+    final download = local != null || request.probe || request.preview
+        ? null
+        : request.downloadFor?.call(choice.line, ep);
     final unmetered = _unmetered;
     Uri? refusedEntry = refresh ? old?.gateway?.deniedEntry : null;
     for (int pass = 0; pass < 2; pass++) {
@@ -917,7 +928,15 @@ final class PlaybackSession extends ChangeNotifier {
         location = offline?.entry ?? await verifyLocalMovie(local);
       } else {
         PublicHttp.mark('resolve', attempt.clock.elapsedMilliseconds);
-        target = await _resolve(choice, guard);
+        if (download != null && !refresh && pass == 0) {
+          target = await download.target();
+          guard.check();
+          if (target != null) {
+            target.validateFor(request.source!.manifest);
+            attempt.usedDownload = true;
+          }
+        }
+        target ??= await _resolve(choice, guard);
         guard.check();
         PublicHttp.mark('address', attempt.clock.elapsedMilliseconds);
         if (refusedEntry != null && target.url == refusedEntry) {
@@ -999,6 +1018,8 @@ final class PlaybackSession extends ChangeNotifier {
         item.gateway = gateway;
         location = gateway.expose(
           target,
+          download: download,
+          onDownloadRead: () => attempt.usedDownload = true,
           startNow: true,
           parallelStart: resume == Duration.zero && unmetered,
         );

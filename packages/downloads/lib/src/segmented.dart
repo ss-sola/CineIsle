@@ -1,6 +1,12 @@
 part of 'queue.dart';
 
-typedef _SavedPart = ({String file, String hash, int length, bool rawOnly});
+typedef _SavedPart = ({
+  String file,
+  String hash,
+  int length,
+  bool rawOnly,
+  int? resourceSize
+});
 final _partName =
     RegExp(r'^([a-f0-9]{64})-([0-9]{1,5})-([a-f0-9]{64})(-raw)?\.chunk$');
 final _pendingName = RegExp(r'^write-[0-9]{1,5}\.tmp$');
@@ -63,8 +69,13 @@ Future<List<_SavedPart?>> _recoverParts(Directory folder, _SegmentPlan plan,
         length <= 134217728 &&
         (expected == null || length == expected) &&
         (await sha256.bind(item.openRead()).first).toString() == m[3]) {
-      rows[n] =
-          (file: item.path, length: length, hash: m[3]!, rawOnly: m[4] != null);
+      rows[n] = (
+        file: item.path,
+        length: length,
+        hash: m[3]!,
+        resourceSize: null,
+        rawOnly: m[4] != null
+      );
       continue;
     }
     if (!inspectOnly && exact) await item.delete();
@@ -76,7 +87,9 @@ extension _SegmentedJob on DownloadQueue {
   Future<void> _segmented(DownloadItem job, int generation, TransferGrant grant,
       SegmentTransport client) async {
     final planner = _Planner(client, grant,
-        resuming: job._parts > 0, hasVault: hlsVault != null);
+        resuming: job._parts > 0,
+        hasVault: hlsVault != null,
+        data: _running[job]!.data);
     try {
       await _transferPlan(job, generation, grant, client, planner);
     } finally {
@@ -154,17 +167,14 @@ extension _SegmentedJob on DownloadQueue {
     }
     final saved = await _recoverParts(folder, plan);
     if (!_valid(job, generation)) return;
-    final todo = [
-      for (int i = 0; i < saved.length; i++)
-        if (saved[i] == null) i
-    ];
-    final concurrency = min(4, todo.length);
+    final todo = _PartSchedule(saved);
+    final concurrency = min(4, todo.count);
     job
       .._extension = plan.extension
       .._offlineUntil = plan.keys?.validUntil.millisecondsSinceEpoch
       .._mapHash = null
       .._validator = null
-      .._done = saved.length - todo.length
+      .._done = saved.length - todo.count
       .._parts = plan.parts.length
       .._bytes =
           saved.whereType<_SavedPart>().fold<int>(0, (n, p) => n + p.length)
@@ -172,9 +182,11 @@ extension _SegmentedJob on DownloadQueue {
       .._workers = concurrency
       .._speed = 0
       .._state = DownloadState.downloading;
+    final data = _running[job]!.data;
+    data?.beginParts(plan, saved, todo);
     await _checkpoint(job);
     if (!_valid(job, generation)) return;
-    var bytes = 0, cursor = 0;
+    var bytes = 0;
     final speed = Stopwatch()..start(), checkpoint = Stopwatch()..start();
     void report(int n) {
       if (!_valid(job, generation)) return;
@@ -205,9 +217,9 @@ extension _SegmentedJob on DownloadQueue {
       try {
         if (worker.cancelled || !_valid(job, generation)) return;
         await worker.start(number);
-        while (
-            _valid(job, generation) && error == null && cursor < todo.length) {
-          final i = todo[cursor++];
+        while (_valid(job, generation) && error == null) {
+          final i = todo.next();
+          if (i == null) return;
           final file = File('${folder.path}/write-$i.tmp');
           final request = (
             number: i,
@@ -240,10 +252,12 @@ extension _SegmentedJob on DownloadQueue {
             file: finalFile.path,
             length: result.length,
             hash: result.hash,
+            resourceSize: result.resourceSize,
             rawOnly: result.rawOnly
           );
           job._bytes += result.length;
           job._done++;
+          data?.notify();
           if (checkpoint.elapsedMilliseconds >= 650 ||
               job._done == job._parts) {
             checkpoint.reset();
@@ -395,5 +409,6 @@ extension _SegmentedJob on DownloadQueue {
       .._state = DownloadState.completed
       .._failure = offlineIssue
       .._validator = null;
+    _running[job]?.data?.published();
   }
 }

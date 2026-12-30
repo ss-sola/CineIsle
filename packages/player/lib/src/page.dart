@@ -239,20 +239,28 @@ class _CinePlayerPageState extends State<CinePlayerPage>
     _scheduleHide();
   }
 
+  bool _minimizing = false;
   Future<void> _float() async {
-    if (widget.window == null ||
+    final window = widget.window;
+    if (window == null ||
         _dragging ||
-        _session.loading ||
-        _session.testing)
+        _session.testing ||
+        _minimizing ||
+        _downloading)
       return;
-    _hide?.cancel();
-    if (_locked) {
-      _locked = false;
-      await _setMode(false);
+    _minimizing = true;
+    try {
+      _hide?.cancel();
+      if (_locked) {
+        _locked = false;
+        await _setMode(false);
+      }
+      if (!mounted) return;
+      _focus.unfocus();
+      window._minimize();
+    } finally {
+      _minimizing = false;
     }
-    if (!mounted) return;
-    _focus.unfocus();
-    widget.window!._minimize();
   }
 
   void _back() {
@@ -340,14 +348,15 @@ class _CinePlayerPageState extends State<CinePlayerPage>
   bool _downloading = false;
   Future<void> _chooseDownload() async {
     final request = widget.request;
-    if (_downloading || _session.loading) return;
+    if (_downloading || _minimizing || _session.testing) return;
+    final choice = _session.requestedChoice;
     _downloading = true;
     _session.browsing(true);
     try {
       if (request.onDownloadLine != null) {
-        await request.onDownloadLine!(context, _session.line, _session.current);
+        await request.onDownloadLine!(context, choice.line, choice.episode);
       } else {
-        request.onDownload!(context, _session.current);
+        request.onDownload!(context, choice.episode);
       }
     } finally {
       _downloading = false;
@@ -734,6 +743,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
         widget.request.onDownload != null ||
         widget.request.onDownloadLine != null;
     final canChange = s.ready && !s.loading;
+    final choice = s.requestedChoice;
     return Column(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -756,8 +766,8 @@ class _CinePlayerPageState extends State<CinePlayerPage>
               Expanded(
                 child: _draggableTitle(
                   Text(
-                    '${widget.request.detail.title} · ${s.current.title}'
-                    '${_many ? ' · 线路 ${s.lineNumber(s.line)}' : ''}',
+                    '${widget.request.detail.title} · ${choice.episode.title}'
+                    '${_many ? ' · 线路 ${s.lineNumber(choice.line)}' : ''}',
                     key: const Key('playing-episode'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -772,7 +782,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
                 IconButton(
                   key: const Key('player-float'),
                   tooltip: '悬浮播放',
-                  onPressed: canChange && !s.testing ? _float : null,
+                  onPressed: s.testing ? null : _float,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints.tightFor(
                     width: 40,
@@ -787,7 +797,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
                 IconButton(
                   key: const Key('download'),
                   tooltip: '下载',
-                  onPressed: s.loading ? null : _chooseDownload,
+                  onPressed: s.testing ? null : _chooseDownload,
                   icon: const Icon(Icons.download_outlined),
                 ),
               if (s.subtitles.isNotEmpty)

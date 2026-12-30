@@ -16,6 +16,7 @@ class TransferGrant {
   // The player can queue ordinary media without a plugin download API.
   // A media declaration never confers a right to retain protected keys.
   final bool allowOfflineKeys;
+  final MediaTarget? media;
   final Set<String> segmentOrigins;
 
   /// A user-selected episode resolved by the player. No file URL, request
@@ -24,6 +25,7 @@ class TransferGrant {
     this.skipAds = true,
     this.expiresAt,
     this.allowOfflineKeys = true,
+    this.media,
     required this.url,
     required this.format,
     required SourceManifest manifest,
@@ -55,7 +57,8 @@ class TransferGrant {
     required this.pluginAllowsDownload,
     required this.itemAllowsDownload,
     required this.format,
-  })  : manifest = null,
+  })  : media = null,
+        manifest = null,
         expiresAt = null,
         allowOfflineKeys = false,
         skipAds = false,

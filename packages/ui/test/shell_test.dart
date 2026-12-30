@@ -523,6 +523,46 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+  for (final width in [320.0, 760.0, 1440.0]) {
+    testWidgets(
+      'stream an incomplete download without losing its queue controls at $width',
+      (t) async {
+        final c = await _boot(
+          t,
+          host: _Host()
+            ..downloads = [
+              const UiDownload(
+                id: 'partial',
+                video: _v,
+                state: UiDownloadState.downloading,
+                bytes: 100,
+                totalBytes: 400,
+                workers: 4,
+              ),
+              const UiDownload(
+                id: 'held',
+                video: _v,
+                state: UiDownloadState.paused,
+              ),
+            ],
+          size: Size(width, 720),
+        );
+        await _press(t, _nav('downloads'));
+        expect(find.text('边下边播'), findsOneWidget);
+        expect(find.text('继续并播放'), findsOneWidget);
+        await _press(t, _id('download-partial-stream'));
+        await _press(t, _id('download-held-stream'));
+        await _press(t, _id('download-partial-pause'));
+        expect(c.actions, [
+          UiDownloadAction.stream,
+          UiDownloadAction.stream,
+          UiDownloadAction.pause,
+        ]);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('ciphertext-only downloads do not claim verified playback', (
     t,
   ) async {

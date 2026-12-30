@@ -14,6 +14,7 @@ import 'offline_hls.dart';
 import 'transfer.dart';
 import 'static_dash.dart';
 
+part 'playback.dart';
 part 'segment_plan.dart';
 part 'hls_encryption.dart';
 part 'part_worker.dart';
@@ -45,13 +46,14 @@ class DownloadItem {
       quality;
   final int created;
   final int? episodeOrder, episodeNumber;
-  late final String id = sha256
-      .convert(
-        utf8.encode(
-          jsonEncode([sourceId, videoId, lineId, episodeId, quality]),
-        ),
-      )
-      .toString();
+  late final String id = _id(sourceId, videoId, lineId, episodeId, quality);
+
+  static String _id(String source, String video, String line, String episode,
+          String quality) =>
+      sha256
+          .convert(
+              utf8.encode(jsonEncode([source, video, line, episode, quality])))
+          .toString();
   DownloadState _state = DownloadState.queued;
   int _bytes = 0;
   int _parts = 0, _done = 0, _workers = 0;
@@ -205,6 +207,14 @@ final class _TransferRun {
   final int generation;
   bool interrupted = false;
   Transport? transport;
+  final resolved = Completer<void>();
+  _SharedDownload? data;
+  void detach() {
+    if (!resolved.isCompleted) resolved.complete();
+    data?.end();
+    data = null;
+  }
+
   List<_PartWorker> lanes = const [];
   void Function()? abortWait;
   late final Future<void> done;
@@ -686,21 +696,31 @@ class DownloadQueue {
     return file.absolute.uri;
   }
 
-  void prioritizePlayback(bool busy) {
-    if (_blocked == busy) return;
+  /// A playing episode can share its transfer. Other transfers continue to
+  /// yield during startup, seeks, speed tests and a low-buffer recovery.
+  String? _foreground;
+  DownloadPlayback playbackFor(
+          String source, String video, String line, String episode,
+          {String quality = 'auto'}) =>
+      DownloadPlayback._(
+          this, DownloadItem._id(source, video, line, episode, quality));
+
+  void prioritizePlayback(bool busy, {DownloadPlayback? playing}) {
+    final id = busy && playing?._queue == this ? playing?.id : null;
+    if (_blocked == busy && _foreground == id) return;
     _blocked = busy;
+    _foreground = id;
     if (busy) {
       for (final j in _running.keys.toList()) {
-        if (!_liveStates.contains(j.state)) continue;
+        if (!_liveStates.contains(j.state) || j.id == _foreground) continue;
         j
           .._state = DownloadState.queued
           .._speed = 0;
         _interrupt(j);
       }
       _notify();
-    } else {
-      _pump();
     }
+    _pump();
   }
 
   void _notify() {
@@ -732,6 +752,7 @@ class DownloadQueue {
     final run = _running[j];
     if (run == null || run.interrupted) return;
     run.interrupted = true;
+    run.detach();
     if (cancelItemResolution != null) {
       cancelItemResolution!(j);
     } else if (_running.length == 1 || _blocked || _closed || _batchBusy) {
@@ -745,15 +766,20 @@ class DownloadQueue {
   }
 
   void _pump() {
-    if (_closed || _blocked || _batchBusy || _disconnected) return;
+    if (_closed ||
+        _batchBusy ||
+        _disconnected ||
+        _blocked && _foreground == null) return;
     for (final j in _jobs.values) {
       if (_running.length >= maxConcurrent) break;
-      if (j.state != DownloadState.queued ||
+      if (_blocked && _foreground != j.id ||
+          j.state != DownloadState.queued ||
           _running.containsKey(j) ||
           _registering.contains(j) ||
           !enabled(j.sourceId)) continue;
       final run = _running[j] = _TransferRun(++_generation);
       run.done = _run(j, run.generation).whenComplete(() {
+        run.detach();
         _running.remove(j);
         if (j.state == DownloadState.failed) _scheduleWifiRetry(j);
         _pump();
@@ -767,7 +793,7 @@ class DownloadQueue {
         run.generation == version &&
         !run.interrupted &&
         !_closed &&
-        !_blocked &&
+        (!_blocked || _foreground == j.id) &&
         !_disconnected &&
         enabled(j.sourceId);
   }
@@ -814,6 +840,10 @@ class DownloadQueue {
           );
           if (!_valid(j, version)) return;
           grant.validate();
+          final run = _running[j]!;
+          run.data?.end();
+          run.data = grant.fromPlayer ? _SharedDownload(j, grant) : null;
+          if (!run.resolved.isCompleted) run.resolved.complete();
           final client = transportFactory();
           _running[j]!.transport = client;
           try {
@@ -940,6 +970,8 @@ class DownloadQueue {
       if (!_valid(j, version)) return;
       j._state = DownloadState.downloading;
       j._speed = 0;
+      final data = _running[j]!.data;
+      data?.beginSingle();
       int sampled = j._bytes;
       await _checkpoint(j);
       final sw = Stopwatch()..start();
@@ -954,6 +986,7 @@ class DownloadQueue {
             throw const TransferFailure('LENGTH_MISMATCH');
           await output.writeFrom(chunk);
           j._bytes += chunk.length;
+          data?.notify();
           if (sw.elapsedMilliseconds >= 650) {
             final rate =
                 ((j._bytes - sampled) * 1000 / sw.elapsedMilliseconds).round();
@@ -994,6 +1027,7 @@ class DownloadQueue {
     j._state = DownloadState.completed;
     j._failure = null;
     j._validator = null;
+    _running[j]?.data?.published();
   }
 
   Future<void> close() async {

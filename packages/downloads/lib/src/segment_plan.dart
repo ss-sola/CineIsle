@@ -141,7 +141,8 @@ bool _isMp4Header(List<int> b) =>
 
 final class _Planner {
   _Planner(this.client, this.grant,
-      {this.resuming = false, this.hasVault = false});
+      {this.resuming = false, this.hasVault = false, this.data});
+  final _SharedDownload? data;
   final bool hasVault;
   final _keySlots = <Uri, int>{};
   // Only fingerprints of protected manifests enter a resume identity.
@@ -325,9 +326,10 @@ final class _Planner {
       _noCache |= response.forbidsStorage;
       base = response.effective ?? url;
       grant.check(base);
-      final data = await _bounded(response, 2097152);
+      final bytes = await _bounded(response, 2097152);
+      if (!response.forbidsStorage) data?.manifest(url, base, bytes);
       try {
-        text = utf8.decode(data);
+        text = utf8.decode(bytes);
       } on FormatException {
         _invalidIndex();
       }

@@ -99,6 +99,8 @@ class AppController extends CineIsleController {
   bool _closed = false, _priority = false, _playing = false;
   SourceSpeedProbe? _probe;
   CinePlayerWindow? _playerWindow;
+  ({String jobId, SourceProvider provider, Future<MediaTarget> future})?
+  _openingMedia;
   final _lineTimes = LineTimes();
   static const _parallelismKey = 'probe-parallelism-v1';
   static const _wifiKey = 'downloads-wifi-v1', _logKey = 'local-activity-v1';
@@ -476,6 +478,7 @@ class AppController extends CineIsleController {
     if (_queueReady) _syncDownloads();
     if (_network != 'unknown') _probe?.stop();
     _selection.clear();
+    _openingMedia = null;
     _network = next;
     _selection.released();
     _cancelCovers();
@@ -516,6 +519,7 @@ class AppController extends CineIsleController {
     _cancelCovers();
     _networkPoll?.cancel();
     _probe?.dispose();
+    _openingMedia = null;
     _selection.released();
     _selection.clear();
     browser?.close();
@@ -1305,9 +1309,29 @@ class AppController extends CineIsleController {
     _update();
   }
 
-  void _playbackPriority(bool busy, {bool keepSearch = false}) {
+  void _playbackPriority(
+    bool busy, {
+    bool keepSearch = false,
+    DownloadPlayback? starting,
+  }) {
     _priority = busy;
-    queue.prioritizePlayback(busy);
+    final window = _playerWindow;
+    final source = window?.request.sourceId;
+    var playing = starting;
+    if (busy &&
+        _probe == null &&
+        window != null &&
+        source != null &&
+        window.request.source != null) {
+      final choice = window.session.requestedChoice;
+      playing = queue.playbackFor(
+        source,
+        window.request.detail.id,
+        choice.line.id,
+        choice.episode.id,
+      );
+    }
+    queue.prioritizePlayback(busy, playing: playing);
     if (busy) {
       if (!keepSearch) registry.cancelSearch();
       _cancelCovers();
@@ -1475,12 +1499,12 @@ class AppController extends CineIsleController {
     if (_closed || _probe != null) return;
     final existing = _playerWindow;
     if (existing?.floating == true) {
+      final target = existing!.session.requestedChoice;
       final same =
-          existing!.request.sourceId == video.sourceId &&
+          existing.request.sourceId == video.sourceId &&
           existing.request.detail.id == video.videoId &&
-          (video.lineId == null || existing.session.line.id == video.lineId) &&
-          (video.episodeId == null ||
-              existing.session.current.id == video.episodeId);
+          (video.lineId == null || target.line.id == video.lineId) &&
+          (video.episodeId == null || target.episode.id == video.episodeId);
       if (same) {
         await existing.restore();
         return;
@@ -1491,8 +1515,11 @@ class AppController extends CineIsleController {
     final watch = Stopwatch()..start();
     _playing = true;
     _record(ActivityKind.playing);
-    _playbackPriority(true);
     final id = video.sourceId;
+    final starting = !offline && video.lineId != null && video.episodeId != null
+        ? queue.playbackFor(id, video.videoId, video.lineId!, video.episodeId!)
+        : null;
+    _playbackPriority(true, starting: starting);
     final playbackNetwork = _network;
     try {
       if (detail == null) {
@@ -1593,7 +1620,13 @@ class AppController extends CineIsleController {
 
       Future<MediaTarget> resolve(PlayLine actual, Episode e) {
         if (offline) throw const SourceException('NOT_FOUND');
-        return _selection.resolve(id, d.id, actual.id, e.id);
+        final future = _selection.resolve(id, d.id, actual.id, e.id);
+        _openingMedia = (
+          jobId: queue.playbackFor(id, d.id, actual.id, e.id).id,
+          provider: registry.provider(id),
+          future: future,
+        );
+        return future;
       }
 
       void prepareCandidate(PlayLine line, Episode episode) {
@@ -1627,6 +1660,13 @@ class AppController extends CineIsleController {
         builtIn: webProfiles.contains(id),
         segmentOrigins: _web(id)?.rules.segmentOrigins ?? const [],
         resolveLine: resolve,
+        downloadFor: offline || isDemo
+            ? null
+            : (line, episode) {
+                final reader = queue.playbackFor(id, d.id, line.id, episode.id);
+                if (_priority) queue.prioritizePlayback(true, playing: reader);
+                return reader;
+              },
         automaticLines: !offline && !isDemo,
         manualLine: video.manualLine,
         onLineUnavailable: (choice) {
@@ -1683,8 +1723,10 @@ class AppController extends CineIsleController {
               : point?.resumeMs ?? 0,
         ),
         preview: isDemo,
-        onActiveMedia: (line, episode, target) =>
-            _selection.promoted(id, d.id, line.id, episode.id, target),
+        onActiveMedia: (line, episode, target) {
+          _openingMedia = null;
+          _selection.promoted(id, d.id, line.id, episode.id, target);
+        },
         onEpisodeChanged: (e) {
           if (adapter is WebSourceProvider && registry.isEnabled(id)) {
             _persist(() async {
@@ -1694,6 +1736,7 @@ class AppController extends CineIsleController {
         },
         onProgress: (p) => _saveProgress(video, d, p),
         onSignal: (signal, value, code) {
+          if (signal == PlayerSignal.failed) _openingMedia = null;
           final event = switch (signal) {
             PlayerSignal.firstFrame =>
               offline ? ActivityKind.localPlayback : ActivityKind.firstFrame,
@@ -1767,6 +1810,7 @@ class AppController extends CineIsleController {
 
   void _finishPlayback() {
     if (_closed || !_playing) return;
+    _openingMedia = null;
     _selection.released();
     _selection.clear();
     registry.cancelPlayback();
@@ -1784,25 +1828,47 @@ class AppController extends CineIsleController {
     }
     try {
       final source = registry.provider(id);
-      final target =
-          _selection.takeForDownload(
-            id,
-            item.videoId,
-            item.lineId,
-            item.episodeId,
-          ) ??
-          await registry.resolveDownload(
-            id,
-            downloadId: item.id,
-            videoId: item.videoId,
-            lineId: item.lineId,
-            episodeId: item.episodeId,
+      MediaTarget? target = _selection.takeForDownload(
+        id,
+        item.videoId,
+        item.lineId,
+        item.episodeId,
+      );
+      // A user can enqueue the current episode before the first frame. Join
+      // only the matching in-flight resolution, without owning its cancel token.
+      final opening = _openingMedia;
+      if (target == null &&
+          opening?.jobId == item.id &&
+          identical(opening?.provider, source)) {
+        _openingMedia = null;
+        try {
+          final pending = await opening!.future.timeout(
+            const Duration(seconds: 3),
           );
+          if (!pending.isExpired(margin: const Duration(seconds: 15)))
+            target = pending;
+        } catch (_) {
+          // The player may have switched lines. The job has its own resolver.
+        }
+        if (_closed ||
+            !registry.isEnabled(id) ||
+            !identical(registry.provider(id), source) ||
+            item.state != DownloadState.resolving)
+          throw const TransferFailure('CANCELLED');
+      }
+      target ??= await registry.resolveDownload(
+        id,
+        downloadId: item.id,
+        videoId: item.videoId,
+        lineId: item.lineId,
+        episodeId: item.episodeId,
+      );
       target.validateFor(source.manifest);
       if (target.isExpired(margin: const Duration(seconds: 15)))
         throw const TransferFailure('EXPIRED');
       return TransferGrant.playback(
         url: target.url,
+        media: target,
         allowOfflineKeys: !target.downloadForbidden,
         expiresAt: target.expiresAt,
         skipAds: playbackPreferences.skipAds,
@@ -1897,6 +1963,67 @@ class AppController extends CineIsleController {
     }
   }
 
+  /// The queue already knows the exact episode and route. Opening it must
+  /// not wait for a second request for the source's detail page.
+  Future<void> _playTransfer(BuildContext context, UiDownload row) async {
+    final job = queue.items.where((j) => j.id == row.id).firstOrNull;
+    if (job == null) throw const SourceException('NOT_FOUND');
+    if (job.canPlayOffline) {
+      await _play(context, row.video, offline: true);
+      return;
+    }
+    if (!canDownload(row.video) ||
+        job.storedOnly ||
+        job.state == DownloadState.failed) {
+      throw const SourceException('UNAVAILABLE');
+    }
+    if (job.state == DownloadState.paused) {
+      try {
+        await queue.resume(job.id);
+      } on TransferFailure catch (error) {
+        throw SourceException(error.code);
+      }
+    }
+    if (!context.mounted || _closed) return;
+    final siblings =
+        queue.items
+            .where(
+              (j) =>
+                  j.sourceId == job.sourceId &&
+                  j.videoId == job.videoId &&
+                  j.lineId == job.lineId &&
+                  j.quality == job.quality &&
+                  (!j.storedOnly && j.state != DownloadState.failed),
+            )
+            .toList()
+          ..sort(
+            (a, b) => (a.episodeOrder ?? a.created).compareTo(
+              b.episodeOrder ?? b.created,
+            ),
+          );
+    final detail = VideoDetail(
+      id: job.videoId,
+      title: job.title,
+      pluginId: job.sourceId,
+      complete: false,
+      lines: [
+        PlayLine(
+          id: job.lineId,
+          name: '下载列表',
+          episodes: [
+            for (final item in siblings)
+              Episode(
+                id: item.episodeId,
+                title: item.episodeLabel,
+                number: item.episodeNumber,
+              ),
+          ],
+        ),
+      ],
+    );
+    await _play(context, row.video, detail: detail);
+  }
+
   @override
   Future<void> downloadAction(
     BuildContext context,
@@ -1907,6 +2034,8 @@ class AppController extends CineIsleController {
       throw const SourceException('QUEUE_BUSY');
     final id = download.id;
     switch (action) {
+      case UiDownloadAction.stream:
+        await _playTransfer(context, download);
       case UiDownloadAction.pause:
         await queue.pause(id);
       case UiDownloadAction.resume:

@@ -184,6 +184,40 @@ void main() {
     expect(jobs.first.bytes, 0);
   });
 
+  test(
+      'starting a queued episode gives it priority without cancelling its own pending resolver',
+      () async {
+    final gate = Completer<TransferGrant>();
+    final other = Completer<TransferGrant>();
+    var waiting = true;
+    final starts = <String>[];
+    final q = await boot(resolve: (item) async {
+      starts.add(item.episodeId);
+      if (item.episodeId == '4') return gate.future;
+      if (waiting) return other.future;
+      return grant();
+    });
+    final jobs = [for (int n = 1; n <= 4; n++) job('$n')];
+    for (final j in jobs) {
+      await q.enqueue(j);
+    }
+    await waitFor(() => starts.length == 3);
+    final playing = q.playbackFor('a', 'b', 'l', '4');
+    q.prioritizePlayback(true, playing: playing);
+    await waitFor(() => starts.contains('4') && q.runningCount == 1);
+    expect(jobs.take(3).every((j) => j.state == DownloadState.queued), isTrue);
+    q.prioritizePlayback(true, playing: q.playbackFor('a', 'b', 'l', '4'));
+    gate.complete(grant());
+    await waitFor(() => jobs.last.state == DownloadState.completed);
+    expect(starts.where((s) => s == '4'), hasLength(1));
+    expect(starts, hasLength(4));
+    waiting = false;
+    other.complete(grant());
+    q.prioritizePlayback(false);
+    await waitFor(() => jobs.every((j) => j.state == DownloadState.completed));
+    expect(starts, hasLength(7));
+  });
+
   test('pause all stops three readers and resume yields to playback', () async {
     var hold = true;
     final started = <String>[];

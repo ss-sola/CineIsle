@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:cineisle_core/cineisle_core.dart';
 import 'package:flutter/widgets.dart';
 import 'package:cineisle_downloads/cineisle_downloads.dart'
-    show OfflineHlsVault;
+    show DownloadPlayback, OfflineHlsVault;
 
 /// Persist IDs and progress only; temporary media URLs never enter this value.
 @immutable
@@ -51,6 +51,7 @@ class PlayerRequest {
     this.resolve,
     this.resolveLine,
     this.localOnLine,
+    this.downloadFor,
     this.cancelResolve,
     this.prepareAlternative,
     this.cancelPreparation,
@@ -104,6 +105,9 @@ class PlayerRequest {
   /// Resolve from the actual line chosen for this attempt, including recovery.
   final Future<MediaTarget> Function(PlayLine, Episode)? resolveLine;
   final Future<Uri?> Function(PlayLine, Episode)? localOnLine;
+
+  /// Host-only access to the exact episode. Never supplied by a plugin.
+  final DownloadPlayback Function(PlayLine, Episode)? downloadFor;
   final VoidCallback? cancelResolve, cancelPreparation;
   final void Function(PlayLine, Episode)? prepareAlternative;
   final PlaybackPreferences preferences;

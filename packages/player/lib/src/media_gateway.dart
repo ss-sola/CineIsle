@@ -11,6 +11,7 @@ import 'receive_rate.dart';
 
 part 'dash.dart';
 part 'local_vod.dart';
+part 'download_view.dart';
 part 'segment_window.dart';
 part 'segment_recovery.dart';
 part 'vod_index.dart';
@@ -342,7 +343,21 @@ final class MediaGateway {
   late final _window = _SegmentWindow(this);
   final _rate = ReceiveRate();
   final _cache = _RecentSegments();
-  int get bytesPerSecond => _closed ? 0 : _rate.bytesPerSecond;
+  DownloadPlayback? _download;
+  Uri? _downloadEntry;
+  void Function()? _onDownloadRead;
+  int get bytesPerSecond => _closed
+      ? 0
+      : _rate.bytesPerSecond + (currentDownload?.bytesPerSecond ?? 0);
+  DownloadItem? get currentDownload {
+    final entry = _downloadEntry;
+    final source = _download;
+    if (_closed || entry == null || source == null || !source.matches(entry))
+      return null;
+    final job = source.item;
+    return job?.state == DownloadState.downloading ? job : null;
+  }
+
   void beginViewing(bool Function() allowAhead) {
     _window.allowAhead = allowAhead;
   }
@@ -403,8 +418,13 @@ final class MediaGateway {
     MediaTarget target, {
     bool startNow = false,
     bool parallelStart = false,
+    DownloadPlayback? download,
+    void Function()? onDownloadRead,
   }) {
     target.validateFor(manifest);
+    _download = download;
+    _downloadEntry = download == null ? null : target.url;
+    _onDownloadRead = onDownloadRead;
     _subtitleUrls
       ..clear()
       ..addAll(target.subtitles.map((s) => s.url));
@@ -569,8 +589,33 @@ final class MediaGateway {
     String? range, {
     PublicRequestCancellation? cancellation,
     String? ifRange,
+    bool allowDownload = true,
   }) async {
     if (!_allowed(uri, type)) _denied();
+    final source = _download;
+    final entry = _downloadEntry;
+    if (allowDownload &&
+        ifRange == null &&
+        source != null &&
+        entry != null &&
+        type != ResourceType.key &&
+        type != ResourceType.subtitle &&
+        source.matches(entry)) {
+      final shared = await _fromDownload(
+        source,
+        entry,
+        uri,
+        type,
+        range,
+        cancellation,
+      );
+      if (_closed || cancellation?.cancelled == true)
+        throw const _SupersededRead();
+      if (shared != null) {
+        _onDownloadRead?.call();
+        return shared;
+      }
+    }
     final hosts = [uri.host];
     final at = _clock.elapsedMilliseconds;
     final raw = _customFetch != null
@@ -1268,6 +1313,9 @@ final class MediaGateway {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _download = null;
+    _downloadEntry = null;
+    _onDownloadRead = null;
     resumeReads();
     _window.dispose();
     _cache.clear();

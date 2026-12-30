@@ -1,6 +1,11 @@
 part of 'queue.dart';
 
-typedef _PartResult = ({int length, String hash, bool rawOnly});
+typedef _PartResult = ({
+  int length,
+  String hash,
+  bool rawOnly,
+  int? resourceSize
+});
 typedef _WriteRequest = ({int number, _Part part, String path, bool opaque});
 typedef _WorkerConfig = ({
   SendPort output,
@@ -156,6 +161,7 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
     return (
       length: size,
       hash: hash!,
+      resourceSize: range?.total,
       rawOnly: part.cipher != null && reply.forbidsStorage
     );
   } finally {

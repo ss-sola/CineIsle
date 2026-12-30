@@ -650,7 +650,7 @@ class _JobState extends State<_Job> {
       if (job.storedOnly)
         '密文已保存 · 离线播放未验证'
       else if (job.encrypted)
-        '加密离线 · 仅限本机',
+        done ? '加密离线 · 仅限本机' : '加密分片',
       if (done && job.offlineUntil != null) licenseLabel(job.offlineUntil!),
       if (job.quality?.isNotEmpty == true) job.quality,
       if (!done && job.partCount > 0) '分片 ${job.partsDone}/${job.partCount}',
@@ -730,6 +730,19 @@ class _JobState extends State<_Job> {
       spacing: 6,
       alignment: WrapAlignment.end,
       children: [
+        if (!disabled && !done && job.state != UiDownloadState.failed)
+          FilledButton.icon(
+            key: ValueKey('download-${job.id}-stream'),
+            icon: const Icon(Icons.play_arrow_rounded, size: 20),
+            label: Text(job.state == UiDownloadState.paused ? '继续并播放' : '边下边播'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            onPressed: _busy || widget.app.changingQueue
+                ? null
+                : () => _action(UiDownloadAction.stream),
+          ),
         if (job.storedOnly && action != UiDownloadAction.verify)
           IconButton(
             tooltip: '校验文件',

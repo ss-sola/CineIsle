@@ -25,6 +25,9 @@ final class ViewingAttempt {
   int _tick = 0, _watch = 0, _stall = 0;
   bool _watching = false, _buffering = false, _reported = false;
   bool excluded = false;
+  // Cached bytes are not representative of a source's network speed. This
+  // only affects telemetry, never online recovery or alternate line choices.
+  bool usedDownload = false;
 
   void firstFrame() {
     firstFrameMs = clock.elapsedMilliseconds;
@@ -47,6 +50,7 @@ final class ViewingAttempt {
     final source = request.source;
     if (_reported ||
         excluded ||
+        usedDownload ||
         !userInitiated ||
         request.preview ||
         request.probe ||

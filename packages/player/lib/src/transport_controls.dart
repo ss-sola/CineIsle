@@ -161,14 +161,36 @@ class _RateIndicator extends StatefulWidget {
 class _RateIndicatorState extends State<_RateIndicator> {
   late final Timer _timer;
   String _label = '';
+  String? _progress;
+  String? _downloadProgress() {
+    final d = widget.session.currentDownload;
+    if (d == null) return null;
+    final total = d.total ?? 0;
+    final fraction = total > 0
+        ? d.bytes / total
+        : d.partCount > 0
+        ? d.partsDone / d.partCount
+        : null;
+    return fraction == null
+        ? '边下边播'
+        : '边下边播 ${(fraction * 100).floor().clamp(0, 100)}%';
+  }
+
   @override
   void initState() {
     super.initState();
     _label = ReceiveRate.format(widget.session.bytesPerSecond);
+    _progress = _downloadProgress();
     _timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
       final value = ReceiveRate.format(widget.session.bytesPerSecond);
-      if (value != _label) setState(() => _label = value);
+      final progress = _downloadProgress();
+      if (value != _label || progress != _progress) {
+        setState(() {
+          _label = value;
+          _progress = progress;
+        });
+      }
     });
   }
 
@@ -182,7 +204,7 @@ class _RateIndicatorState extends State<_RateIndicator> {
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: Semantics(
-        label: '当前视频接收速度 $_label',
+        label: '当前视频接收速度 $_label${_progress == null ? '' : '，$_progress'}',
         excludeSemantics: true,
         child: DecoratedBox(
           decoration: BoxDecoration(
@@ -193,33 +215,54 @@ class _RateIndicatorState extends State<_RateIndicator> {
           ),
           child: SizedBox(
             width: 90,
-            height: 27,
+            height: _progress == null || widget.quiet ? 27 : 42,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 7),
-              child: Row(
+              child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(
-                    Icons.south_rounded,
-                    size: 14,
-                    color: widget.quiet ? Colors.white70 : _accent,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.south_rounded,
+                        size: 14,
+                        color: widget.quiet ? Colors.white70 : _accent,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _label,
+                            key: const Key('network-rate'),
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: widget.quiet
+                                  ? Colors.white70
+                                  : Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: FittedBox(
+                  if (_progress != null && !widget.quiet)
+                    FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(
-                        _label,
-                        key: const Key('network-rate'),
+                        _progress!,
+                        key: const Key('downloading-progress'),
                         maxLines: 1,
-                        style: TextStyle(
-                          color: widget.quiet ? Colors.white70 : Colors.white,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 12,
+                        style: const TextStyle(
+                          color: _accent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),

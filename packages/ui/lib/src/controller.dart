@@ -285,7 +285,7 @@ enum UiDownloadState {
 
 enum UiQueueAction { pauseAll, resumePaused, retryFailed }
 
-enum UiDownloadAction { pause, resume, remove, play, verify }
+enum UiDownloadAction { pause, resume, remove, play, verify, stream }
 
 class UiDownload {
   const UiDownload({

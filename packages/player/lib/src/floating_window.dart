@@ -267,7 +267,7 @@ class _FloatingVideoState extends State<_FloatingVideo> {
                               ),
                             ),
                           ),
-                          if (s.buffering || s.loading)
+                          if ((s.buffering || s.loading) && s.error == null)
                             const Center(
                               child: SizedBox.square(
                                 dimension: 20,
@@ -295,7 +295,7 @@ class _FloatingVideoState extends State<_FloatingVideo> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    '${window.request.detail.title} · ${s.current.title}',
+                                    '${window.request.detail.title} · ${s.requestedChoice.episode.title}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
