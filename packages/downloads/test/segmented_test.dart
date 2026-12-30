@@ -113,6 +113,24 @@ Future<void> _wait(bool Function() ready) async {
   fail('queue timeout');
 }
 
+class _DiagnosticTransport implements SegmentTransport {
+  int tried = 0;
+  @override
+  SegmentTransport? fork() => _DiagnosticTransport();
+  @override
+  void cancel() {}
+  @override
+  Future<TransferResponse> open(
+          TransferGrant grant, int offset, String? validator) =>
+      throw StateError('unexpected');
+  @override
+  Future<TransferResponse> fetch(TransferGrant grant, Uri uri,
+      {int? start, int? end, String? validator, bool fragment = false}) async {
+    if (!fragment) return _reply(utf8.encode(_vod(1)));
+    return TransferResponse(tried++ == 0 ? 502 : 429, 0, const Stream.empty());
+  }
+}
+
 class _Vault implements OfflineHlsVault {
   final entries = <String, String>{};
   bool broken = false;
@@ -163,10 +181,12 @@ void main() {
       bool skipAds = true,
       bool allowKeys = true,
       TransferGrant? customGrant,
+      RuntimeTrace? trace,
       OfflineHlsVault? vault}) async {
     final q = DownloadQueue(
         root: dir,
         hlsVault: vault,
+        traceFor: (_) => trace,
         resolve: (_) async => customGrant ?? _grant(type, skipAds, allowKeys),
         save: (k, json) async {
           rows[k] = json;
@@ -345,6 +365,30 @@ void main() {
     final finalBlock = await reader.read(entry, entry, start: 133, end: 249);
     expect(finalBlock!.bytes, data.sublist(133, 250));
     expect(finalBlock.validator, prefix.validator);
+  });
+
+  test(
+      'a real isolate preserves HTTP 502 for retries and 429 on the exact failed part',
+      () async {
+    final events = <RuntimeEvent>[];
+    final q = await boot(() => _DiagnosticTransport(),
+        trace: RuntimeTrace(events.add));
+    final j = await complete(q);
+    expect(j.failure, 'RATE_LIMITED');
+    final retry =
+        events.singleWhere((e) => e.stage == RuntimeStage.fragmentRetry);
+    expect(retry.status, 502);
+    expect(retry.part, 1);
+    expect(retry.total, 1);
+    expect(retry.retry, 1);
+    expect(retry.level, LogLevel.warning);
+    final error =
+        events.singleWhere((e) => e.stage == RuntimeStage.segmentFailed);
+    expect(error.status, 429);
+    expect(error.part, 1);
+    expect(error.code, 'RATE_LIMITED');
+    expect(error.level, LogLevel.error);
+    expect(events.last.stage, RuntimeStage.downloadFailed);
   });
 
   const encrypted =

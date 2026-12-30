@@ -50,7 +50,7 @@ final class _PlaybackItem {
 /// A late completion only releases resources. It cannot promote a stale player.
 final class _LineGuard {
   final _interrupt = Completer<String>();
-  Timer? _deadline, _prepare;
+  Timer? _deadline, _prepare, diagnosticTimer;
   _NextIndex? index, alternate;
   bool resolving = false;
   bool slow = false;
@@ -89,6 +89,7 @@ final class _LineGuard {
     index?.discard();
     index = null;
     _deadline?.cancel();
+    diagnosticTimer?.cancel();
     _prepare?.cancel();
     _deadline = null;
     _prepare = null;
@@ -398,8 +399,62 @@ final class PlaybackSession extends ChangeNotifier {
     request.onPlaybackPriority?.call(busy);
   }
 
+  RuntimeTrace? _trace(LineChoice c) =>
+      request.diagnostics?.forLine(lineNumber(c.line));
+  DecoderKind _engine(PlaybackBackend b) => b is AndroidHlsBackend
+      ? DecoderKind.media3
+      : b is MediaKitBackend
+      ? DecoderKind.mediaKit
+      : DecoderKind.other;
+  int? _nativeCode(PlaybackBackend? b) =>
+      b is AndroidHlsBackend ? b.nativeError : null;
+  Stopwatch? _bufferTime;
+  Timer? _stallNotice;
+  void _observeBuffer() {
+    if (request.diagnostics == null) return;
+    final active = _active;
+    if (active != null &&
+        buffering &&
+        !_background &&
+        !_userPaused &&
+        !loading &&
+        !_scrubbing &&
+        !_testing &&
+        !completed &&
+        _error == null) {
+      if (_bufferTime != null) return;
+      final clock = _bufferTime = Stopwatch()..start();
+      _stallNotice = Timer(const Duration(seconds: 2), () {
+        if (!_closed && _active == active && _bufferTime == clock) {
+          _trace(active.choice)?.record(
+            RuntimeStage.stall,
+            level: LogLevel.warning,
+            ms: clock.elapsedMilliseconds,
+          );
+        }
+      });
+      return;
+    }
+    final prior = _bufferTime;
+    if (prior == null) return;
+    _stallNotice?.cancel();
+    _bufferTime = null;
+    if (!buffering &&
+        active != null &&
+        _error == null &&
+        !_userPaused &&
+        !_background &&
+        !loading &&
+        !_scrubbing &&
+        prior.elapsedMilliseconds >= 500) {
+      _trace(active.choice)
+          ?.record(RuntimeStage.recovered, ms: prior.elapsedMilliseconds);
+    }
+  }
+
   void _update() {
     if (_closed) return;
+    _observeBuffer();
     _watch.sync();
     _continuation.sync();
     _priorityChanged();
@@ -492,6 +547,13 @@ final class PlaybackSession extends ChangeNotifier {
   }
 
   void _recover(_PlaybackItem active, String code) {
+    _trace(active.choice)?.record(
+      RuntimeStage.backendError,
+      level: LogLevel.error,
+      code: code,
+      decoder: _engine(active.backend),
+      nativeCode: _nativeCode(active.backend),
+    );
     final resume = position;
     _save();
     if (active.target != null && _canSwitch(code)) {
@@ -770,6 +832,28 @@ final class PlaybackSession extends ChangeNotifier {
       PublicHttp.mark('line-start', lineNumber(choice.line));
       PublicHttp.mark('unmetered', _unmetered ? 1 : 0);
       final guard = _guard = _LineGuard();
+      final trace = _trace(choice);
+      if (trace != null) {
+        final previous = i > 0
+            ? choices[i - 1]
+            : recovery != null
+            ? old?.choice
+            : null;
+        trace.record(
+          previous == null ? RuntimeStage.lineStart : RuntimeStage.lineSwitch,
+          value: previous == null ? null : lineNumber(previous.line),
+          level: previous == null ? LogLevel.debug : LogLevel.warning,
+        );
+        guard.diagnosticTimer = Timer(const Duration(seconds: 3), () {
+          if (!_closed && _guard == guard && !guard.aborted) {
+            trace.record(
+              RuntimeStage.waitingFrame,
+              level: LogLevel.warning,
+              ms: attempt.clock.elapsedMilliseconds,
+            );
+          }
+        });
+      }
       guard.index = standby;
       standby = null;
       if (more || restore) {
@@ -798,7 +882,7 @@ final class PlaybackSession extends ChangeNotifier {
           PublicHttp.mark('selection-ready', timer.elapsedMilliseconds);
         _promote(item, old, paused || _routePaused, refresh);
         return;
-      } catch (e) {
+      } catch (e, stack) {
         if (!_valid(ticket)) return;
         final code = switch (e) {
           SourceException ex => ex.code,
@@ -806,6 +890,17 @@ final class PlaybackSession extends ChangeNotifier {
           _ => 'UNAVAILABLE',
         };
         if (!request.probe && code != 'CANCELLED' && code != 'USER_SKIPPED') {
+          final b = _pending?.backend;
+          trace?.record(
+            RuntimeStage.playbackError,
+            level: more ? LogLevel.warning : LogLevel.error,
+            ms: attempt.clock.elapsedMilliseconds,
+            code: code,
+            error: e,
+            stack: stack,
+            decoder: b == null ? null : _engine(b),
+            nativeCode: _nativeCode(b),
+          );
           request.onSignal?.call(PlayerSignal.failed, null, code);
         }
         guard.abort();
@@ -936,7 +1031,12 @@ final class PlaybackSession extends ChangeNotifier {
             attempt.usedDownload = true;
           }
         }
-        target ??= await _resolve(choice, guard);
+        if (target == null) {
+          final trace = _trace(choice);
+          target = await (trace == null
+              ? _resolve(choice, guard)
+              : trace.run<Future<MediaTarget>>(() => _resolve(choice, guard)));
+        }
         guard.check();
         PublicHttp.mark('address', attempt.clock.elapsedMilliseconds);
         if (refusedEntry != null && target.url == refusedEntry) {
@@ -1019,6 +1119,7 @@ final class PlaybackSession extends ChangeNotifier {
         location = gateway.expose(
           target,
           download: download,
+          diagnostics: _trace(choice),
           onDownloadRead: () => attempt.usedDownload = true,
           startNow: true,
           parallelStart: resume == Duration.zero && unmetered,
@@ -1037,6 +1138,17 @@ final class PlaybackSession extends ChangeNotifier {
       guard.check();
       try {
         PublicHttp.mark('open', attempt.clock.elapsedMilliseconds);
+        _trace(choice)?.record(
+          RuntimeStage.decoder,
+          level: LogLevel.debug,
+          decoder: _engine(item.backend),
+          ms: attempt.clock.elapsedMilliseconds,
+          format: local != null
+              ? MediaFormat.local
+              : MediaFormat.values
+                    .where((f) => f.name == target?.type)
+                    .firstOrNull,
+        );
         await item.backend
             .open(location!, startAt, _rate)
             .timeout(const Duration(seconds: 25));
@@ -1138,6 +1250,17 @@ final class PlaybackSession extends ChangeNotifier {
       });
       request.onActiveMedia?.call(item.choice.line, item.episode, item.target);
       request.onEpisodeChanged?.call(item.episode);
+      final firstMs = item.attempt.firstFrameMs;
+      _trace(item.choice)?.record(
+        item.target == null
+            ? RuntimeStage.localPlayback
+            : RuntimeStage.firstFrame,
+        level: firstMs != null && firstMs > slowFirstFrameMs
+            ? LogLevel.warning
+            : LogLevel.info,
+        ms: firstMs,
+        decoder: _engine(item.backend),
+      );
       request.onSignal?.call(
         PlayerSignal.firstFrame,
         item.attempt.firstFrameMs,
@@ -1292,6 +1415,14 @@ final class PlaybackSession extends ChangeNotifier {
   void _settled(_SeekState move) {
     if (!move.live) return;
     PublicHttp.mark('seek-presented', move.clock.elapsedMilliseconds);
+    _trace(move.owner.choice)?.record(
+      RuntimeStage.seek,
+      ms: move.clock.elapsedMilliseconds,
+      value: move.target.inMilliseconds,
+      level: move.clock.elapsedMilliseconds > 3000
+          ? LogLevel.warning
+          : LogLevel.info,
+    );
     request.onSignal?.call(
       PlayerSignal.seekFinished,
       move.clock.elapsedMilliseconds,
@@ -1306,6 +1437,13 @@ final class PlaybackSession extends ChangeNotifier {
 
   void _failSeek(_SeekState move, String code) {
     if (!move.live) return;
+    _trace(move.owner.choice)?.record(
+      RuntimeStage.seekFailed,
+      level: LogLevel.error,
+      code: code,
+      ms: move.clock.elapsedMilliseconds,
+      value: move.target.inMilliseconds,
+    );
     _retryTarget = move.target;
     _failedResume = move.target;
     _failed = move.owner.choice;
@@ -1413,6 +1551,7 @@ final class PlaybackSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    _stallNotice?.cancel();
     if (_closed) return;
     _closed = true;
     _watch.stop();

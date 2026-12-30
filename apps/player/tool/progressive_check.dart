@@ -172,6 +172,10 @@ Future<void> main() async {
         baseUrl: Uri.parse('https://api.example.org/'),
       ),
       post: (uri, p) async {
+        if (uri.path.endsWith('/search')) {
+          await Future<void>.delayed(const Duration(milliseconds: 240));
+          throw TimeoutException('private-canary');
+        }
         if (!uri.path.endsWith('/play')) throw StateError('unnecessary lookup');
         calls++;
         await address.future;
@@ -295,6 +299,34 @@ Future<void> main() async {
       throw StateError('duplicate or incomplete media');
     await press('back');
     await waitFor(() => window.closed);
+    stage = 'diagnostics';
+    await app.search('private-canary').single;
+    await app.flush();
+    final rows = app.activityLog.entries;
+    final kinds = rows.map((e) => e.kind).toSet();
+    for (final kind in [
+      RuntimeStage.firstFrame,
+      RuntimeStage.searchFailed,
+      RuntimeStage.seek,
+      RuntimeStage.downloaded,
+      RuntimeStage.downloadPlan,
+      RuntimeStage.downloadHit,
+    ]) {
+      if (!kinds.contains(kind)) throw StateError('Missing diagnostic stage');
+    }
+    final frame = rows.firstWhere(
+      (entry) => entry.kind == RuntimeStage.firstFrame,
+    );
+    final seek = rows.firstWhere((entry) => entry.kind == RuntimeStage.seek);
+    if (frame.traceId == null || seek.traceId != frame.traceId)
+      throw StateError('Broken trace');
+    final text = app.activityLog.export(rows);
+    if (text.contains('private-canary') ||
+        text.contains('://') ||
+        text.contains(path))
+      throw StateError('Unexpected input');
+    await File('$path/runtime-check.txt').writeAsString(text, flush: true);
+    result['runtimeEntries'] = rows.length;
     await app.close();
     stage = 'complete';
     await finish(true);

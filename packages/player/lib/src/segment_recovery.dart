@@ -242,6 +242,12 @@ extension _Recovery on MediaGateway {
       }
       final requested = _ByteRange(seen, size - 1);
       PublicHttp.mark('fragment-resume', seen);
+      _diagnostics?.record(
+        RuntimeStage.partialRead,
+        level: LogLevel.warning,
+        code: 'INCOMPLETE',
+        bytes: seen,
+      );
       final r = await _fetch(
         part.uri,
         part.type,

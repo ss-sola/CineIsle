@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:cineisle_player/cineisle_player.dart';
 import 'package:cineisle_ui/cineisle_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'src/controller.dart';
+import 'src/runtime_errors.dart';
 import 'src/windows_frame.dart';
 
 Future<void> main() async {
@@ -19,11 +22,17 @@ Future<void> main() async {
     await windowManager.setTitle('CineIsle · 映屿');
     await windowManager.setMinimumSize(const Size(640, 440));
   }
-  runApp(const CineIsleApp());
+  runApp(const CineIsleApp(captureErrors: true));
 }
 
 class CineIsleApp extends StatefulWidget {
-  const CineIsleApp({super.key, this.preview = false, this.bootstrap});
+  const CineIsleApp({
+    super.key,
+    this.preview = false,
+    this.bootstrap,
+    this.captureErrors = false,
+  });
+  final bool captureErrors;
   final bool preview;
   final Future<AppController> Function()? bootstrap;
   @override
@@ -33,6 +42,7 @@ class CineIsleApp extends StatefulWidget {
 class _CineIsleAppState extends State<CineIsleApp> with WidgetsBindingObserver {
   late Future<AppController> _future;
   AppController? _app;
+  RuntimeErrors? _errors;
   @override
   void initState() {
     super.initState();
@@ -51,18 +61,52 @@ class _CineIsleAppState extends State<CineIsleApp> with WidgetsBindingObserver {
       app.dispose();
     } else {
       _app = app;
+      if (widget.captureErrors && !widget.preview) {
+        _errors = RuntimeErrors(app.activityLog)..install();
+        unawaited(_buildInfo(app.activityLog));
+      }
     }
     return app;
+  }
+
+  Future<void> _buildInfo(ActivityLog log) async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      log.configureBuild(info.version, info.buildNumber);
+    } catch (_) {
+      /* Platform details are optional. */
+    }
+  }
+
+  Future<void> _copyFailure(AsyncSnapshot<AppController> data) async {
+    final report = ActivityLog();
+    try {
+      report.trace().record(
+        RuntimeStage.startupFailed,
+        level: LogLevel.error,
+        error: data.error,
+        stack: data.stackTrace,
+      );
+      await _buildInfo(report);
+      await Clipboard.setData(
+        ClipboardData(text: report.export(report.entries)),
+      );
+    } finally {
+      report.dispose();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) unawaited(_app?.refreshNetwork());
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden)
+      unawaited(_app?.flush());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _errors?.dispose();
     _app?.dispose();
     super.dispose();
   }
@@ -95,6 +139,20 @@ class _CineIsleAppState extends State<CineIsleApp> with WidgetsBindingObserver {
                     FilledButton(
                       onPressed: () => setState(() => _future = _open()),
                       child: const Text('重试'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        String message = '已复制诊断信息';
+                        try {
+                          await _copyFailure(snapshot);
+                        } catch (_) {
+                          message = '复制失败';
+                        }
+                        if (context.mounted)
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text(message)));
+                      },
+                      child: const Text('复制诊断信息'),
                     ),
                   ],
                 ),

@@ -203,7 +203,8 @@ const _wifiFailures = {'TIMEOUT', 'UNAVAILABLE', 'INCOMPLETE', 'NETWORK_ERROR'};
 /// Each job owns its sockets, isolates and pending wait. Never reuse a slot
 /// until its previous writer has closed all file handles.
 final class _TransferRun {
-  _TransferRun(this.generation);
+  _TransferRun(this.generation, this.trace);
+  final RuntimeTrace? trace;
   final int generation;
   bool interrupted = false;
   Transport? transport;
@@ -232,8 +233,10 @@ class DownloadQueue {
     this.onChange,
     this.cancelResolution,
     this.cancelItemResolution,
+    this.traceFor,
     this.transportFactory = HttpsTransport.new,
   });
+  final RuntimeTrace? Function(DownloadItem item)? traceFor;
   final Directory root;
   final Directory? legacyRoot;
   final OfflineHlsVault? hlsVault;
@@ -278,6 +281,8 @@ class DownloadQueue {
     if (disconnected || (lostWifi && autoResume)) {
       for (final job in items) {
         if (!_liveStates.contains(job.state)) continue;
+        _running[job]?.trace?.record(RuntimeStage.waitingWifi,
+            level: LogLevel.warning, bytes: job.bytes);
         _holdForWifi(job);
         _interrupt(job);
         _saveNetworkChange(job);
@@ -777,7 +782,7 @@ class DownloadQueue {
           _running.containsKey(j) ||
           _registering.contains(j) ||
           !enabled(j.sourceId)) continue;
-      final run = _running[j] = _TransferRun(++_generation);
+      final run = _running[j] = _TransferRun(++_generation, traceFor?.call(j));
       run.done = _run(j, run.generation).whenComplete(() {
         run.detach();
         _running.remove(j);
@@ -817,6 +822,8 @@ class DownloadQueue {
   }
 
   Future<void> _run(DownloadItem j, int version) async {
+    final trace = _running[j]!.trace;
+    final timer = trace == null ? null : (Stopwatch()..start());
     try {
       j._state = DownloadState.resolving;
       await _prepare();
@@ -836,7 +843,8 @@ class DownloadQueue {
         try {
           final grant = await _wait(
             j,
-            resolve(j).timeout(const Duration(seconds: 60)),
+            (trace == null ? resolve(j) : trace.run(() => resolve(j)))
+                .timeout(const Duration(seconds: 60)),
           );
           if (!_valid(j, version)) return;
           grant.validate();
@@ -872,6 +880,13 @@ class DownloadQueue {
             _running[j]!.transport = null;
           }
           if (j.state == DownloadState.completed) {
+            trace?.record(
+                j.storedOnly ? RuntimeStage.stored : RuntimeStage.downloaded,
+                level: j.storedOnly ? LogLevel.warning : LogLevel.info,
+                code: j.failure,
+                bytes: j.bytes,
+                total: j.partCount > 0 ? j.partCount : null,
+                ms: timer?.elapsedMilliseconds);
             // Only reclaim a previous rendition after publishing its replacement.
             try {
               await _forgetEncrypted(j, keepCurrent: true);
@@ -885,18 +900,30 @@ class DownloadQueue {
         } on TransferFailure catch (e) {
           if (attempt == 1) rethrow;
           if (e.code == 'RANGE_UNSUPPORTED' || e.status == 416) {
+            trace?.record(RuntimeStage.downloadRefresh,
+                level: LogLevel.warning,
+                code: e.code,
+                status: e.status,
+                ms: timer?.elapsedMilliseconds,
+                retry: 1);
             singleStream = true;
             continue;
           }
           if (!['EXPIRED', 'STALE_RANGE', 'OFFLINE_KEY_EXPIRED']
               .contains(e.code)) rethrow;
+          trace?.record(RuntimeStage.downloadRefresh,
+              level: LogLevel.warning,
+              code: e.code,
+              status: e.status,
+              ms: timer?.elapsedMilliseconds,
+              retry: 1);
           if (e.code == 'STALE_RANGE') {
             j._validator = null;
             j._total = null;
           }
         }
       }
-    } catch (e) {
+    } catch (e, stack) {
       if (_valid(j, version)) {
         j._state = DownloadState.failed;
         j._failure = e is TransferFailure
@@ -907,13 +934,27 @@ class DownloadQueue {
                     ? 'TIMEOUT'
                     : 'UNAVAILABLE';
         j._resumeOnWifi = _wifiFailures.contains(j.failure);
+        trace?.record(RuntimeStage.downloadFailed,
+            level: LogLevel.error,
+            code: j.failure,
+            status: e is TransferFailure ? e.status : null,
+            ms: timer?.elapsedMilliseconds,
+            bytes: j.bytes,
+            total: j.partCount > 0 ? j.partCount : null,
+            error: e,
+            stack: stack);
       }
     } finally {
       if (j.state == DownloadState.downloading ||
           j.state == DownloadState.resolving) j._state = DownloadState.paused;
       try {
         await _checkpoint(j);
-      } catch (_) {
+      } catch (e, stack) {
+        trace?.record(RuntimeStage.checkpointFailed,
+            level: LogLevel.error,
+            code: 'CHECKPOINT_FAILED',
+            error: e,
+            stack: stack);
         j._state = DownloadState.failed;
         j._failure = 'CHECKPOINT_FAILED';
         _notify();

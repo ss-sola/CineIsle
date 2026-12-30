@@ -2,8 +2,12 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cineisle_core/cineisle_core.dart'
+    show LogLevel, RuntimeStage, RuntimeTrace;
+
 class TransferFailure implements Exception {
-  const TransferFailure(this.code, {this.status});
+  const TransferFailure(this.code, {this.status, this.retryable = false});
+  final bool retryable;
   final int? status;
   final String code;
   @override
@@ -228,6 +232,52 @@ class PublicHttp {
       };
   }
   Future<HttpClientResponse> request(
+    Uri uri,
+    List<String> allowed, {
+    Map<String, String> headers = const {},
+    List<int>? body,
+    int redirects = 0,
+    void Function(Uri)? onFinalUri,
+    bool Function(Uri)? playbackUrl,
+    PublicRequestCancellation? cancellation,
+  }) async {
+    // Only the host's source-operation zone is active here. Report the
+    // response envelope and timing, never its URL, headers or body.
+    final observer = RuntimeTrace.current;
+    final timer = observer == null ? null : (Stopwatch()..start());
+    try {
+      final response = await _request(uri, allowed,
+          headers: headers,
+          body: body,
+          redirects: redirects,
+          onFinalUri: onFinalUri,
+          playbackUrl: playbackUrl,
+          cancellation: cancellation);
+      final status = response.statusCode;
+      observer?.record(RuntimeStage.sourceHttp,
+          level: status >= 400 ? LogLevel.warning : LogLevel.debug,
+          ms: timer?.elapsedMilliseconds,
+          status: status,
+          bytes: response.contentLength);
+      return response;
+    } catch (error, stack) {
+      if (cancellation?.cancelled != true) {
+        observer?.record(RuntimeStage.sourceHttp,
+            level: LogLevel.error,
+            ms: timer?.elapsedMilliseconds,
+            code: error is TransferFailure
+                ? error.code
+                : error is TimeoutException
+                    ? 'TIMEOUT'
+                    : 'NETWORK_ERROR',
+            error: error,
+            stack: stack);
+      }
+      rethrow;
+    }
+  }
+
+  Future<HttpClientResponse> _request(
     Uri uri,
     List<String> allowed, {
     Map<String, String> headers = const {},

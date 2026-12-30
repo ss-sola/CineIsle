@@ -66,8 +66,9 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
   try {
     grant.check(finalUrl, fragment: part.total == null);
     if (reply.status == 401 || reply.status == 403)
-      throw const TransferFailure('EXPIRED');
-    if (reply.status == 429) throw const TransferFailure('RATE_LIMITED');
+      throw TransferFailure('EXPIRED', status: reply.status);
+    if (reply.status == 429)
+      throw const TransferFailure('RATE_LIMITED', status: 429);
     if (part.total != null &&
         (reply.status == 416 || reply.status == 200 && reply.range == null)) {
       throw const TransferFailure('RANGE_UNSUPPORTED');
@@ -201,7 +202,11 @@ void _runPartWorker(_WorkerConfig config) {
           config.client, config.grant, message, (n) => output.send(n));
       output.send(result);
     } catch (e) {
-      output.send((error: _failureCode(e), retry: _transient(e)));
+      output.send((
+        error: _failureCode(e),
+        retry: _transient(e),
+        status: e is TransferFailure ? e.status : null
+      ));
     } finally {
       busy = false;
       if (closed) output.send('stopped');
@@ -236,11 +241,11 @@ final class _PartWorker {
       } else if (event is _PartResult) {
         final task = _task;
         if (task != null && !task.isCompleted) task.complete(event);
-      } else if (event is ({String error, bool retry})) {
+      } else if (event is ({String error, bool retry, int? status})) {
         final task = _task;
         if (task != null && !task.isCompleted)
-          task.completeError(
-              TransferFailure(event.error, status: event.retry ? 503 : null));
+          task.completeError(TransferFailure(event.error,
+              status: event.status, retryable: event.retry));
       } else {
         _cancelled = true;
         if (!_ready.isCompleted) _ready.complete();

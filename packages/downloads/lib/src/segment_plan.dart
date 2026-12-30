@@ -141,7 +141,8 @@ bool _isMp4Header(List<int> b) =>
 
 final class _Planner {
   _Planner(this.client, this.grant,
-      {this.resuming = false, this.hasVault = false, this.data});
+      {this.resuming = false, this.hasVault = false, this.data, this.trace});
+  final RuntimeTrace? trace;
   final _SharedDownload? data;
   final bool hasVault;
   final _keySlots = <Uri, int>{};
@@ -164,8 +165,15 @@ final class _Planner {
   int _lists = 0;
   bool _alternateTracks = false;
 
-  Future<TransferResponse> _get(Uri uri, {int? start, int? end}) async {
+  Future<TransferResponse> _get(Uri uri,
+      {int? start, int? end, bool key = false}) async {
+    final stage = key
+        ? RuntimeStage.keyRequest
+        : start != null
+            ? RuntimeStage.mediaFile
+            : RuntimeStage.playlist;
     for (int attempt = 0;; attempt++) {
+      final clock = trace == null ? null : (Stopwatch()..start());
       try {
         if (_closed) throw const TransferFailure('CANCELLED');
         grant.check(uri);
@@ -176,9 +184,26 @@ final class _Planner {
           await _drop(reply);
           throw TransferFailure('UNAVAILABLE', status: reply.status);
         }
+        if (!_closed && !key)
+          trace?.record(stage,
+              level: LogLevel.debug,
+              ms: clock?.elapsedMilliseconds,
+              status: reply.status,
+              bytes: reply.length);
         return reply;
-      } catch (e) {
-        if (attempt >= 1 || !_transient(e)) rethrow;
+      } catch (e, stack) {
+        final retry = attempt < 1 && _transient(e);
+        if (!_closed && _failureCode(e) != 'CANCELLED') {
+          trace?.record(stage,
+              level: retry || key ? LogLevel.warning : LogLevel.error,
+              ms: clock?.elapsedMilliseconds,
+              code: _failureCode(e),
+              status: e is TransferFailure ? e.status : null,
+              retry: retry ? 1 : null,
+              error: e,
+              stack: retry ? null : stack);
+        }
+        if (!retry) rethrow;
         await Future<void>.delayed(const Duration(milliseconds: 320));
       }
     }
@@ -578,7 +603,8 @@ bool _transient(Object e) =>
     e is HttpException ||
     e is TimeoutException ||
     e is TransferFailure &&
-        (const {502, 503, 504}.contains(e.status) ||
+        (e.retryable ||
+            const {502, 503, 504}.contains(e.status) ||
             const {'INCOMPLETE', 'TIMEOUT'}.contains(e.code));
 
 /// Read only the index / MP4 range capability for an explicit diagnostic.

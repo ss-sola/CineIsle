@@ -9,6 +9,7 @@ import 'package:cineisle_player/cineisle_player.dart';
 import 'package:cineisle_plugin_engine/cineisle_plugin_engine.dart';
 import 'package:cineisle_ui/cineisle_ui.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:file_selector/file_selector.dart' as files;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,8 +105,8 @@ class AppController extends CineIsleController {
   final _lineTimes = LineTimes();
   static const _parallelismKey = 'probe-parallelism-v1';
   static const _wifiKey = 'downloads-wifi-v1', _logKey = 'local-activity-v1';
-  final _downloadStates = <String, (DownloadState, String?, bool)>{};
-  bool _logSavePending = false, _queueReady = false;
+  Timer? _logTimer;
+  bool _logDirty = false, _queueReady = false;
   bool _hasWifi = false, _offlineNetwork = false, _onMobile = false;
 
   void _record(ActivityKind kind, {int? value, String? reason}) {
@@ -113,13 +114,48 @@ class AppController extends CineIsleController {
       activityLog.add(kind, value: value, reason: reason);
   }
 
+  // Merge bursts into one background write. No synchronous disk I/O on
+  // the first-frame path. Flush immediately for opt-out, clear and shutdown.
   void _saveLog() {
-    if (_closed || isDemo || _logSavePending) return;
-    _logSavePending = true;
-    _persist(() async {
-      _logSavePending = false;
-      await db.setSetting(_logKey, activityLog.snapshot());
+    if (_closed || isDemo) return;
+    _logDirty = true;
+    if (!activityLog.enabled ||
+        activityLog.length == 0 ||
+        activityLog.latestIsError) {
+      _flushLog();
+    } else {
+      _logTimer ??= Timer(const Duration(milliseconds: 650), _flushLog);
+    }
+  }
+
+  void _flushLog() {
+    _logTimer?.cancel();
+    _logTimer = null;
+    if (!_logDirty) return;
+    _logDirty = false;
+    final data = activityLog.snapshot();
+    // Do not send a failed log write back into the logger.
+    _writes = _writes.then((_) => db.setSetting(_logKey, data)).catchError((
+      Object _,
+    ) {
+      debugPrint('CineIsle diagnostic storage unavailable');
     });
+  }
+
+  @override
+  bool get canExportLog => Platform.isWindows || Platform.isMacOS;
+  @override
+  Future<bool> exportLog(String contents) async {
+    if (_closed || !canExportLog || contents.isEmpty) return false;
+    final dest = await files.getSaveLocation(
+      suggestedName: 'CineIsle-${DateTime.now().millisecondsSinceEpoch}.txt',
+      acceptedTypeGroups: const [
+        files.XTypeGroup(label: '运行日志', extensions: ['txt']),
+      ],
+    );
+    if (dest == null) return false;
+    await File(dest.path).writeAsString(contents, flush: true);
+    return true;
   }
 
   @override
@@ -146,43 +182,6 @@ class AppController extends CineIsleController {
         )
         .length;
     if (count > 0) _record(ActivityKind.resumed, value: count);
-  }
-
-  void _downloadsChanged() {
-    if (_closed) return;
-    if (_queueReady) {
-      final current = queue.items;
-      for (final j in current) {
-        final next = (j.state, j.failure, j.waitingForWifi);
-        final before = _downloadStates[j.id];
-        if (next == before) continue;
-        _downloadStates[j.id] = next;
-        final kind = switch (j.state) {
-          DownloadState.queued =>
-            before == null ? ActivityKind.downloadQueued : null,
-          DownloadState.resolving => null,
-          DownloadState.downloading => ActivityKind.downloading,
-          DownloadState.paused =>
-            j.waitingForWifi && autoResumeWifi
-                ? ActivityKind.waitingWifi
-                : ActivityKind.paused,
-          DownloadState.completed =>
-            j.storedOnly
-                ? ActivityKind.stored
-                : j.failure == null
-                ? ActivityKind.downloaded
-                : ActivityKind.downloadFailed,
-          DownloadState.failed => ActivityKind.downloadFailed,
-        };
-        if (kind != null) _record(kind, reason: j.failure);
-      }
-      if (current.length < _downloadStates.length) {
-        final ids = current.map((j) => j.id).toSet();
-        _downloadStates.removeWhere((k, v) => !ids.contains(k));
-        _record(ActivityKind.downloadRemoved);
-      }
-    }
-    _update();
   }
 
   @override
@@ -360,18 +359,20 @@ class AppController extends CineIsleController {
           registry.cancelDownloadResolution(item.id),
       save: db.saveDownload,
       delete: db.deleteDownload,
-      onChange: _downloadsChanged,
+      onChange: _update,
+      traceFor: isDemo
+          ? null
+          : (item) => activityLog.trace(sourceId: item.sourceId),
       enabled: (id) =>
           registry.isEnabled(id) &&
           registry.provider(id).manifest.supportsPlayback,
     );
     await queue.initialize(await db.downloads());
-    for (final j in queue.items) {
-      _downloadStates[j.id] = (j.state, j.failure, j.waitingForWifi);
-    }
     super.setAutoResumeWifi(await db.preference<bool>(_wifiKey) ?? true);
     activityLog.restore(await db.preference<Map>(_logKey));
     activityLog.addListener(_saveLog);
+    if (!isDemo)
+      registry.traceFor = (source) => activityLog.trace(sourceId: source);
     _queueReady = true;
     _record(ActivityKind.started);
     if (supportsLocalProxy) {
@@ -493,12 +494,24 @@ class AppController extends CineIsleController {
 
   void _persist(Future<void> Function() f) {
     if (_closed) return;
-    _writes = _writes.then((_) => f()).catchError((Object e) {
-      debugPrint('CineIsle storage failure: ${e.runtimeType}');
+    _writes = _writes.then((_) => f()).catchError((Object e, StackTrace stack) {
+      if (!_closed && !isDemo) {
+        activityLog.trace().record(
+          RuntimeStage.storageError,
+          level: LogLevel.error,
+          code: 'FILE_IO',
+          error: e,
+          stack: stack,
+        );
+      }
     });
   }
 
-  Future<void> flush() => _writes;
+  Future<void> flush() {
+    _flushLog();
+    return _writes;
+  }
+
   Future<void>? _shuttingDown;
 
   /// Callers that reopen this library in-process can wait for the database
@@ -512,6 +525,7 @@ class AppController extends CineIsleController {
   void dispose() {
     if (_closed) return;
     activityLog.removeListener(_saveLog);
+    _flushLog();
     _closed = true;
     _playerWindow?.close();
     _playerWindow = null;
@@ -1095,13 +1109,6 @@ class AppController extends CineIsleController {
     _detectForRequestedPage(ids.where(webProfiles.contains).firstOrNull);
     final stream = registry.search(keyword, sourceIds: ids);
     return stream.map((r) {
-      if (r.error?.code != 'CANCELLED') {
-        _record(
-          r.error == null ? ActivityKind.search : ActivityKind.searchFailed,
-          value: r.data?.items.length,
-          reason: r.error?.code,
-        );
-      }
       return UiSearchGroup(
         sourceId: r.sourceId,
         errorCode: r.error?.code,
@@ -1186,7 +1193,6 @@ class AppController extends CineIsleController {
   Future<void> setSourceEnabled(String id, bool enabled) async {
     _selection.clear();
     registry.setEnabled(id, enabled);
-    _record(enabled ? ActivityKind.sourceEnabled : ActivityKind.sourceDisabled);
     if (!enabled) {
       await queue.pauseSource(id);
       await recent.forget(id);
@@ -1286,7 +1292,6 @@ class AppController extends CineIsleController {
     } finally {
       _installing = false;
     }
-    _record(ActivityKind.installed, value: input.length);
     if (supportsLocalProxy) _applyProxy(_explicitProxy ?? _autoProxy);
     _update();
   }
@@ -1302,7 +1307,6 @@ class AppController extends CineIsleController {
     _lineTimes.forget(id);
     await db.setSetting(LineTimes.setting, _lineTimes.snapshot());
     registry.remove(id);
-    _record(ActivityKind.sourceRemoved);
     webProfiles.remove(id);
     await _saveSources();
     if (supportsLocalProxy) _applyProxy(_explicitProxy ?? _autoProxy);
@@ -1514,13 +1518,18 @@ class AppController extends CineIsleController {
     if (_playing) return;
     final watch = Stopwatch()..start();
     _playing = true;
-    _record(ActivityKind.playing);
     final id = video.sourceId;
+    final diagnostics = isDemo ? null : activityLog.trace(sourceId: id);
     final starting = !offline && video.lineId != null && video.episodeId != null
         ? queue.playbackFor(id, video.videoId, video.lineId!, video.episodeId!)
         : null;
     _playbackPriority(true, starting: starting);
     final playbackNetwork = _network;
+    Future<VideoDetail> loadDetail() => diagnostics == null
+        ? _loadForPlayback(context, video)
+        : diagnostics.run<Future<VideoDetail>>(
+            () => _loadForPlayback(context, video),
+          );
     try {
       if (detail == null) {
         detail = await localDetail(video);
@@ -1544,7 +1553,7 @@ class AppController extends CineIsleController {
       }
       if (detail == null) {
         try {
-          detail = await _loadForPlayback(context, video);
+          detail = await loadDetail();
         } on SourceException catch (e) {
           if (!context.mounted || !canVerify(id, e)) rethrow;
           // Opening a saved title can require verification before the player
@@ -1572,7 +1581,7 @@ class AppController extends CineIsleController {
               !context.mounted)
             return;
           watch.reset();
-          detail = await _loadForPlayback(context, video);
+          detail = await loadDetail();
         }
       }
       final d = detail;
@@ -1735,22 +1744,9 @@ class AppController extends CineIsleController {
           }
         },
         onProgress: (p) => _saveProgress(video, d, p),
+        diagnostics: diagnostics,
         onSignal: (signal, value, code) {
           if (signal == PlayerSignal.failed) _openingMedia = null;
-          final event = switch (signal) {
-            PlayerSignal.firstFrame =>
-              offline ? ActivityKind.localPlayback : ActivityKind.firstFrame,
-            PlayerSignal.failed => ActivityKind.playbackError,
-            PlayerSignal.seekFinished => ActivityKind.seek,
-            PlayerSignal.headphonePause => ActivityKind.headphones,
-            PlayerSignal.minimized => ActivityKind.floating,
-            PlayerSignal.restored => ActivityKind.restored,
-          };
-          _record(
-            event,
-            value: event == ActivityKind.localPlayback ? null : value,
-            reason: code,
-          );
         },
         onAttempt: (sample) {
           if (_network == playbackNetwork) _recordAttempt(sample);
@@ -1797,8 +1793,16 @@ class AppController extends CineIsleController {
       );
       _playerWindow = window;
       await window.open(context);
-    } on SourceException catch (e) {
-      _record(ActivityKind.playbackError, reason: e.code);
+    } on SourceException catch (e, stack) {
+      if (e.code != 'CANCELLED')
+        diagnostics?.record(
+          RuntimeStage.playbackError,
+          level: LogLevel.error,
+          code: e.code,
+          ms: watch.elapsedMilliseconds,
+          error: e,
+          stack: stack,
+        );
       rethrow;
     } finally {
       // Minimizing returns control to the underlying page. Keep ownership of
@@ -1816,7 +1820,6 @@ class AppController extends CineIsleController {
     registry.cancelPlayback();
     _playing = false;
     _playbackPriority(false);
-    _record(ActivityKind.closed);
     _update();
   }
 
@@ -2043,9 +2046,24 @@ class AppController extends CineIsleController {
       case UiDownloadAction.remove:
         await queue.remove(id);
       case UiDownloadAction.verify:
+        final check = activityLog.trace(sourceId: download.video.sourceId);
+        final clock = Stopwatch()..start();
         try {
           await queue.verifySaved(id);
-        } on TransferFailure catch (e) {
+          check.record(
+            RuntimeStage.fileCheck,
+            ms: clock.elapsedMilliseconds,
+            bytes: download.bytes,
+          );
+        } on TransferFailure catch (e, stack) {
+          check.record(
+            RuntimeStage.fileCheck,
+            level: LogLevel.error,
+            ms: clock.elapsedMilliseconds,
+            code: e.code,
+            error: e,
+            stack: stack,
+          );
           throw SourceException(e.code);
         }
         if (context.mounted) {

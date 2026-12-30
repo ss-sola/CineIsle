@@ -89,7 +89,8 @@ extension _SegmentedJob on DownloadQueue {
     final planner = _Planner(client, grant,
         resuming: job._parts > 0,
         hasVault: hlsVault != null,
-        data: _running[job]!.data);
+        data: _running[job]!.data,
+        trace: _running[job]!.trace);
     try {
       await _transferPlan(job, generation, grant, client, planner);
     } finally {
@@ -183,6 +184,13 @@ extension _SegmentedJob on DownloadQueue {
       .._speed = 0
       .._state = DownloadState.downloading;
     final data = _running[job]!.data;
+    final trace = _running[job]!.trace;
+    trace?.record(RuntimeStage.downloadPlan,
+        format:
+            MediaFormat.values.where((v) => v.name == grant.format).firstOrNull,
+        total: job._parts,
+        value: job._done,
+        bytes: job._bytes);
     data?.beginParts(plan, saved, todo);
     await _checkpoint(job);
     if (!_valid(job, generation)) return;
@@ -230,11 +238,27 @@ extension _SegmentedJob on DownloadQueue {
           _PartResult result;
           for (int attempt = 0;; attempt++) {
             if (!_valid(job, generation) || error != null) return;
+            final started = trace == null ? null : (Stopwatch()..start());
             try {
               result = await worker.write(request);
               break;
-            } catch (e) {
-              if (attempt >= 2 || !_transient(e)) rethrow;
+            } catch (e, stack) {
+              if (!_valid(job, generation) || error != null) return;
+              final retry = attempt < 2 && _transient(e);
+              trace?.record(
+                  retry
+                      ? RuntimeStage.fragmentRetry
+                      : RuntimeStage.segmentFailed,
+                  level: retry ? LogLevel.warning : LogLevel.error,
+                  code: _failureCode(e),
+                  status: e is TransferFailure ? e.status : null,
+                  ms: started?.elapsedMilliseconds,
+                  part: i + 1,
+                  total: job._parts,
+                  retry: retry ? attempt + 1 : null,
+                  error: e,
+                  stack: retry ? null : stack);
+              if (!retry) rethrow;
               await Future<void>.delayed(
                   Duration(milliseconds: 220 * (1 << attempt)));
             }
@@ -286,6 +310,8 @@ extension _SegmentedJob on DownloadQueue {
     await _wait(job, planner.verifyPrefix(plan));
     if (!_valid(job, generation)) return;
     job._joining = true;
+    trace?.record(RuntimeStage.assembling,
+        level: LogLevel.debug, total: job._parts, bytes: job._bytes);
     _notify();
     try {
       await _assemble(job, generation, plan, saved.cast<_SavedPart>());

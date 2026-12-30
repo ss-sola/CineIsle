@@ -70,6 +70,16 @@ class _Host extends CineIsleController {
   @override
   String? speedLabel(String sourceId, {String? lineId}) => badge;
 
+  bool allowExport = false;
+  String? exported;
+  @override
+  bool get canExportLog => allowExport;
+  @override
+  Future<bool> exportLog(String contents) async {
+    exported = contents;
+    return true;
+  }
+
   int detailCalls = 0;
   UiVideo? played;
   VideoDetail? playedDetail;
@@ -463,12 +473,12 @@ void main() {
     'log entries are bounded and do not retain a raw failure, URI or keyword',
     () {
       final log = ActivityLog();
-      for (var i = 0; i < 232; i++) {
+      for (var i = 0; i < ActivityLog.limit + 32; i++) {
         log.add(ActivityKind.firstFrame, value: i);
       }
       const secret = 'https://example.org/test?token=secret-private-query';
       log.add(ActivityKind.playbackError, reason: secret);
-      expect(log.entries, hasLength(200));
+      expect(log.entries, hasLength(ActivityLog.limit));
       expect(log.entries.first.reason, 'UNKNOWN');
       expect(
         log.snapshot().toString(),
@@ -476,10 +486,10 @@ void main() {
       );
       final copy = ActivityLog()..restore(log.snapshot());
       expect(copy.entries.first.reason, 'UNKNOWN');
-      expect(copy.entries[1].value, 231);
+      expect(copy.entries[1].value, ActivityLog.limit + 31);
       copy.setEnabled(false);
       copy.clear();
-      copy.add(ActivityKind.closed);
+      copy.add(ActivityKind.started);
       expect(copy.entries, isEmpty);
       copy.restore({
         'entries': [
@@ -561,6 +571,112 @@ void main() {
         expect(t.takeException(), isNull);
       },
     );
+  }
+
+  test('runtime reports use one trace, safe frames and bounded fields after restart', () {
+    final log = ActivityLog();
+    addTearDown(log.dispose);
+    log.configureBuild('0.9.6', '18');
+    const secret = 'https://example.org/private?access_token=never-record';
+    final trace = log.trace(sourceId: 'org.example.plugin').forLine(2);
+    trace.record(RuntimeStage.resolve, ms: 23, format: MediaFormat.hls);
+    trace.record(
+      RuntimeStage.mediaSegment,
+      level: LogLevel.error,
+      status: 403,
+      ms: 560,
+      code: 'ACCESS_DENIED',
+      error: StateError(secret),
+      stack: StackTrace.fromString(
+        '#0  play (package:cineisle_player/src/session.dart:251:17)\n#1 $secret\n#2 (file:///C:/users/private/token.dart:1:3)',
+      ),
+    );
+    expect(log.entries.first.frames, [
+      'package:cineisle_player/src/session.dart:251:17',
+    ]);
+    expect(log.entries.first.traceId, log.entries.last.traceId);
+    expect(log.entries.first.level, LogLevel.error);
+    expect(log.export(log.entries), contains('0.9.6+18'));
+    final copy = ActivityLog()..restore(log.snapshot());
+    addTearDown(copy.dispose);
+    expect(copy.entries.first.source, 'org.example.plugin');
+    expect(copy.entries.first.status, 403);
+    expect(copy.entries.first.line, 2);
+    expect(copy.entries.first.ms, 560);
+    expect(copy.entries.first.frames, log.entries.first.frames);
+    final output = copy.export(copy.entries);
+    expect(output.indexOf('resolve'), lessThan(output.indexOf('mediaSegment')));
+    expect(output, isNot(contains('private')));
+    expect(output, isNot(contains('never-record')));
+    final old = copy.entries.first.traceId;
+    copy
+        .trace(sourceId: secret)
+        .record(
+          RuntimeStage.storageError,
+          code: secret,
+          status: 999,
+          error: ArgumentError(secret),
+          stack: StackTrace.fromString(secret),
+        );
+    expect(copy.entries.first.traceId, isNot(old));
+    expect(copy.entries.first.source, isNull);
+    expect(copy.entries.first.status, isNull);
+    expect(copy.snapshot().toString(), isNot(contains('never-record')));
+    copy.restore({
+      'entries': [
+        {'k': 'floating', 't': 102},
+        {'k': 'sourceRemoved', 't': 103},
+        {
+          'k': 'playbackError',
+          't': 104,
+          'at': [secret],
+          'r': secret,
+          's': secret,
+          'ex': secret,
+        },
+      ],
+    });
+    expect(copy.entries, hasLength(1));
+    expect(copy.export(copy.entries), isNot(contains('never-record')));
+    expect(copy.entries.single.reason, 'UNKNOWN');
+  });
+
+  for (final size in const [Size(320, 568), Size(1280, 720)]) {
+    testWidgets('filter runtime errors and inspect one whole trace at $size', (
+      t,
+    ) async {
+      final c = await _boot(t, host: _Host()..allowExport = true, size: size);
+      final trace = c.activityLog.trace(sourceId: 'org.example.test');
+      trace.record(RuntimeStage.resolve, ms: 40);
+      trace
+          .forLine(1)
+          .record(
+            RuntimeStage.playlist,
+            level: LogLevel.error,
+            status: 403,
+            code: 'ACCESS_DENIED',
+            ms: 107,
+          );
+      c.activityLog.trace().record(RuntimeStage.fileCheck, bytes: 345);
+      await _press(t, _id('open-settings'));
+      await _press(t, _id('settings-view-logs'));
+      await _press(t, _id('log-level'));
+      await _press(t, _id('log-level-error'));
+      expect(find.text('本地文件校验'), findsNothing);
+      expect(find.textContaining('HTTP 403'), findsOneWidget);
+      await t.enterText(_id('log-search'), 'ACCESS_DENIED');
+      await t.pumpAndSettle();
+      await _press(t, _id('activity-export'));
+      expect(c.exported, contains('HTTP 403'));
+      expect(c.exported, isNot(contains('fileCheck')));
+      expect(c.exported, isNot(contains('resolve')));
+      await _press(t, find.text('播放清单响应'));
+      await _press(t, _id('log-related'));
+      expect(find.text('播放地址解析'), findsOneWidget);
+      expect(find.text('本地文件校验'), findsNothing);
+      expect(_id('log-trace-clear'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
   }
 
   testWidgets('ciphertext-only downloads do not claim verified playback', (

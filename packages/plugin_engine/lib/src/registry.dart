@@ -92,6 +92,8 @@ class SourceRegistry {
   static Future<void>? get currentCancellation =>
       _CancelToken.current?.cancelled;
 
+  /// Set only by the host. Child work inherits the playback or download trace.
+  RuntimeTrace Function(String sourceId)? traceFor;
   final int concurrency;
   final Duration timeout, detailTimeout, playTimeout;
   final _slots = <_Slot>[];
@@ -164,14 +166,49 @@ class SourceRegistry {
     final token = _CancelToken(downloadId);
     slot.tasks.add(token);
     group.add(token);
+    final stage = identical(group, _details)
+        ? RuntimeStage.detail
+        : identical(group, _downloads)
+            ? RuntimeStage.downloadResolve
+            : identical(group, _playback)
+                ? RuntimeStage.resolve
+                : RuntimeStage.search;
+    final trace =
+        RuntimeTrace.current ?? traceFor?.call(slot.provider.manifest.id);
+    final clock = trace == null ? null : (Stopwatch()..start());
     try {
-      return await token.run(() => fn(slot.provider), deadline);
-    } on SourceException {
-      rethrow;
-    } on TimeoutException {
-      throw const SourceException('TIMEOUT');
-    } catch (_) {
-      throw const SourceException('UNAVAILABLE');
+      Future<T> invoke() => token.run(() => fn(slot.provider), deadline);
+      final result = await (trace == null ? invoke() : trace.run(invoke));
+      trace?.record(stage,
+          ms: clock?.elapsedMilliseconds,
+          value: result is SearchPage
+              ? result.items.length
+              : result is VideoDetail
+                  ? result.lines.length
+                  : null,
+          format: result is MediaTarget
+              ? MediaFormat.values
+                  .where((f) => f.name == result.type)
+                  .firstOrNull
+              : null);
+      return result;
+    } catch (error, stack) {
+      final code = error is SourceException
+          ? error.code
+          : error is TimeoutException
+              ? 'TIMEOUT'
+              : 'UNAVAILABLE';
+      if (code != 'CANCELLED') {
+        trace?.record(
+            stage == RuntimeStage.search ? RuntimeStage.searchFailed : stage,
+            level: LogLevel.error,
+            code: code,
+            ms: clock?.elapsedMilliseconds,
+            error: error,
+            stack: stack);
+      }
+      if (error is SourceException) rethrow;
+      throw SourceException(code);
     } finally {
       slot.tasks.remove(token);
       group.remove(token);
@@ -366,6 +403,7 @@ class SourceRegistry {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    traceFor = null;
     cancelSearch();
     for (final slot in _slots) {
       slot.invalidate();

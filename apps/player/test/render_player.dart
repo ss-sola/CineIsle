@@ -218,8 +218,40 @@ void main() {
         ActivityKind.stored,
         reason: 'OFFLINE_CACHE_UNSPECIFIED',
       );
-      app.activityLog.add(ActivityKind.floating);
-      app.activityLog.add(ActivityKind.restored);
+      final trace = app.activityLog.trace(sourceId: 'org.example.web');
+      trace
+          .forLine(1)
+          .record(RuntimeStage.resolve, ms: 380, format: MediaFormat.hls);
+      trace
+          .forLine(1)
+          .record(
+            RuntimeStage.playlist,
+            level: LogLevel.warning,
+            status: 503,
+            ms: 2300,
+            code: 'UNAVAILABLE',
+          );
+      trace
+          .forLine(2)
+          .record(RuntimeStage.lineSwitch, level: LogLevel.warning, value: 1);
+      trace
+          .forLine(2)
+          .record(
+            RuntimeStage.firstFrame,
+            ms: 795,
+            decoder: DecoderKind.media3,
+          );
+      app.activityLog
+          .trace(sourceId: 'org.example.web')
+          .record(
+            RuntimeStage.segmentFailed,
+            level: LogLevel.error,
+            status: 403,
+            code: 'EXPIRED',
+            part: 48,
+            total: 166,
+            ms: 1160,
+          );
       await t.ensureVisible(find.byKey(const Key('settings-view-logs')));
       await t.pump(const Duration(milliseconds: 280));
       await snapshot('download-settings');

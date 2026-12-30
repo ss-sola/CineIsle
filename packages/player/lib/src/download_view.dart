@@ -66,6 +66,14 @@ extension _DownloadView on MediaGateway {
         }
         // Downloads can be paused or removed during playback. Only continue
         // with the exact byte range of the same representation.
+        if (!_reportedFallback) {
+          _reportedFallback = true;
+          _diagnostics?.record(
+            RuntimeStage.onlineFallback,
+            level: LogLevel.warning,
+            bytes: cursor,
+          );
+        }
         final request = _ByteRange(cursor, end);
         final tail = await _fetch(
           uri,

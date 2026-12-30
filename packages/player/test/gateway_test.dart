@@ -48,6 +48,26 @@ void main() {
     return utf8.decoder.bind(response).join();
   }
 
+  test('gateway records real HTTP status without leaking signed paths or emitting every healthy segment', () async {
+    final events = <RuntimeEvent>[];
+    final g = await start(
+      (u, hosts, range) async =>
+          MediaResponse(u, 403, const Stream.empty(), length: 0),
+    );
+    final entry = g.expose(
+      main,
+      diagnostics: RuntimeTrace(events.add).forLine(3),
+    );
+    final response = await get(entry);
+    await response.drain<void>();
+    expect(response.statusCode, 403);
+    expect(events.single.stage, RuntimeStage.playlist);
+    expect(events.single.line, 3);
+    expect(events.single.status, 403);
+    expect(events.single.code, 'ACCESS_DENIED');
+    expect(events.single.level, LogLevel.error);
+  });
+
   const shortVod =
       '#EXTM3U\n#EXTINF:3,\nfirst.ts\n#EXTINF:3,\nsecond.ts\n#EXTINF:3,\nthird.ts\n#EXT-X-ENDLIST\n';
   const masterOne = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=700000\nchild.m3u8\n';

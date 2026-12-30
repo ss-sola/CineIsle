@@ -91,6 +91,46 @@ class _ElapsedWatch extends Stopwatch {
 }
 
 void main() {
+  test('line timeout captures a failed stage, the actual fallback and one decoded frame', () async {
+    final events = <RuntimeEvent>[];
+    final s = PlaybackSession(
+      PlayerRequest(
+        detail: title([a, b]),
+        lineId: a.id,
+        episodeId: '1',
+        source: FakeSource(),
+        diagnostics: RuntimeTrace(events.add),
+        resolveLine: (l, e) async {
+          if (l == a) throw TimeoutException('sensitive request');
+          return good;
+        },
+      ),
+      factory: () => TestBackend(),
+    );
+    addTearDown(s.dispose);
+    await s.start();
+    expect(s.ready, isTrue);
+    final issue = events.singleWhere(
+      (e) => e.stage == RuntimeStage.playbackError,
+    );
+    expect(issue.code, 'TIMEOUT');
+    expect(issue.line, 1);
+    expect(issue.errorType, 'TimeoutException');
+    expect(issue.ms, isNonNegative);
+    final fallback = events.singleWhere(
+      (e) => e.stage == RuntimeStage.lineSwitch,
+    );
+    expect(fallback.line, 2);
+    expect(fallback.value, 1);
+    final frame = events.singleWhere((e) => e.stage == RuntimeStage.firstFrame);
+    expect(frame.line, 2);
+    expect(frame.ms, isNonNegative);
+    await s.seek(const Duration(seconds: 10));
+    final seek = events.singleWhere((e) => e.stage == RuntimeStage.seek);
+    expect(seek.value, 10000);
+    expect(seek.ms, isNonNegative);
+  });
+
   test(
     'only unambiguous corresponding episodes on the same detail qualify',
     () {

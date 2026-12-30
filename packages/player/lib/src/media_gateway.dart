@@ -343,6 +343,9 @@ final class MediaGateway {
   late final _window = _SegmentWindow(this);
   final _rate = ReceiveRate();
   final _cache = _RecentSegments();
+  RuntimeTrace? _diagnostics;
+  final _sampledResponses = <ResourceType>{};
+  bool _reportedLocalRead = false, _reportedFallback = false;
   DownloadPlayback? _download;
   Uri? _downloadEntry;
   void Function()? _onDownloadRead;
@@ -419,10 +422,12 @@ final class MediaGateway {
     bool startNow = false,
     bool parallelStart = false,
     DownloadPlayback? download,
+    RuntimeTrace? diagnostics,
     void Function()? onDownloadRead,
   }) {
     target.validateFor(manifest);
     _download = download;
+    _diagnostics = diagnostics;
     _downloadEntry = download == null ? null : target.url;
     _onDownloadRead = onDownloadRead;
     _subtitleUrls
@@ -612,15 +617,80 @@ final class MediaGateway {
       if (_closed || cancellation?.cancelled == true)
         throw const _SupersededRead();
       if (shared != null) {
+        if (!_reportedLocalRead &&
+            (type == ResourceType.segment || type == ResourceType.mp4)) {
+          _reportedLocalRead = true;
+          _diagnostics?.record(RuntimeStage.downloadHit, bytes: shared.length);
+        }
         _onDownloadRead?.call();
         return shared;
+      }
+      if (!_reportedFallback &&
+          (type == ResourceType.segment || type == ResourceType.mp4)) {
+        _reportedFallback = true;
+        _diagnostics?.record(
+          RuntimeStage.onlineFallback,
+          level: LogLevel.warning,
+        );
       }
     }
     final hosts = [uri.host];
     final at = _clock.elapsedMilliseconds;
-    final raw = _customFetch != null
-        ? await _customFetch(uri, hosts, range)
-        : await _remote(uri, type, range, hosts, cancellation, ifRange);
+    final stage = switch (type) {
+      ResourceType.segment => RuntimeStage.mediaSegment,
+      ResourceType.playlist || ResourceType.dash => RuntimeStage.playlist,
+      ResourceType.mp4 => RuntimeStage.mediaFile,
+      ResourceType.key => RuntimeStage.keyRequest,
+      ResourceType.subtitle => RuntimeStage.subtitleRequest,
+    };
+    final MediaResponse raw;
+    try {
+      raw = _customFetch != null
+          ? await _customFetch(uri, hosts, range)
+          : await _remote(uri, type, range, hosts, cancellation, ifRange);
+    } catch (e, stack) {
+      if (!_closed && cancellation?.cancelled != true) {
+        _diagnostics?.record(
+          stage,
+          level: LogLevel.error,
+          ms: _clock.elapsedMilliseconds - at,
+          code: e is TimeoutException
+              ? 'TIMEOUT'
+              : e is TransferFailure
+              ? e.code
+              : 'NETWORK_ERROR',
+          status: e is TransferFailure ? e.status : null,
+          error: e,
+          stack: stack,
+        );
+      }
+      rethrow;
+    }
+    final elapsed = _clock.elapsedMilliseconds - at;
+    final failed = raw.status >= 400;
+    if (_diagnostics != null &&
+        !_closed &&
+        (failed || elapsed >= 1500 || _sampledResponses.add(type))) {
+      _diagnostics!.record(
+        stage,
+        status: raw.status,
+        level: failed
+            ? LogLevel.error
+            : elapsed >= 1500
+            ? LogLevel.warning
+            : LogLevel.debug,
+        ms: elapsed,
+        bytes: raw.length,
+        code: failed
+            ? switch (raw.status) {
+                401 || 403 => 'ACCESS_DENIED',
+                404 => 'NOT_FOUND',
+                429 => 'RATE_LIMITED',
+                _ => 'UNAVAILABLE',
+              }
+            : null,
+      );
+    }
     if (type == ResourceType.segment)
       _window.observed(_clock.elapsedMilliseconds - at);
     return MediaResponse(
@@ -759,6 +829,12 @@ final class MediaGateway {
       }
       if (_closed || token.cancelled) throw const _SupersededRead();
       PublicHttp.mark('segment-retry');
+      _diagnostics?.record(
+        RuntimeStage.segmentRetry,
+        level: LogLevel.warning,
+        ms: watch.elapsedMilliseconds,
+        retry: 1,
+      );
       await Future<void>.delayed(const Duration(milliseconds: 110));
     }
   }
@@ -1266,14 +1342,39 @@ final class MediaGateway {
       }
     } on _SupersededRead {
       if (!started) response.statusCode = HttpStatus.noContent;
-    } on SourceException catch (e) {
+    } on SourceException catch (e, stack) {
+      if (!_closed && e.code != 'CANCELLED')
+        _diagnostics?.record(
+          RuntimeStage.gatewayFailure,
+          level: LogLevel.error,
+          code: e.code,
+          error: e,
+          stack: stack,
+        );
       if (!started) response.statusCode = e.code == 'POLICY_DENIED' ? 403 : 415;
       PublicHttp.trace('gateway-${e.code}', manifest.baseUrl);
       _report(e.code);
-    } on TransferFailure catch (e) {
+    } on TransferFailure catch (e, stack) {
+      if (!_closed && e.code != 'CANCELLED')
+        _diagnostics?.record(
+          RuntimeStage.gatewayFailure,
+          level: LogLevel.error,
+          status: e.status,
+          code: e.code,
+          error: e,
+          stack: stack,
+        );
       if (!started) response.statusCode = 403;
       _report(e.code);
-    } catch (_) {
+    } catch (error, stack) {
+      if (!_closed && (!started || error is TimeoutException))
+        _diagnostics?.record(
+          RuntimeStage.gatewayFailure,
+          level: LogLevel.error,
+          code: error is TimeoutException ? 'TIMEOUT' : 'NETWORK_ERROR',
+          error: error,
+          stack: stack,
+        );
       if (!started) {
         response.statusCode = 502;
         _report('UNAVAILABLE');
@@ -1313,6 +1414,7 @@ final class MediaGateway {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _diagnostics = null;
     _download = null;
     _downloadEntry = null;
     _onDownloadRead = null;

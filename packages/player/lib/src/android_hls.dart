@@ -32,6 +32,7 @@ final class AndroidHlsBackend extends PlaybackBackend {
   @override
   Future<Duration?> presentedPosition() async => _released ? null : _presented;
   int? _textureId;
+  int? nativeError;
   @override
   bool get hasVisualFrame => _frame && !_released;
 
@@ -63,7 +64,8 @@ final class AndroidHlsBackend extends PlaybackBackend {
       _presented = Duration(milliseconds: stamp);
     }
     if (data['error'] != null) {
-      PublicHttp.mark('android-error', data['error'] as int);
+      nativeError = data['error'] as int;
+      PublicHttp.mark('android-error', nativeError);
       failure = 'MEDIA_UNPLAYABLE';
     }
     if (!_frame && data['frame'] == true && width > 0 && height > 0) {

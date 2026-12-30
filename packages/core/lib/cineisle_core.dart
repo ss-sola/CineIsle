@@ -2,6 +2,7 @@
 library;
 
 export 'src/protocol.dart';
+export 'src/runtime_diagnostics.dart';
 export 'src/hls_ads.dart';
 export 'src/episode_ranges.dart';
 export 'src/line_choice.dart';

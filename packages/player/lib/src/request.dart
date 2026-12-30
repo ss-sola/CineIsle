@@ -79,6 +79,7 @@ class PlayerRequest {
     this.previewCover,
     this.onProgress,
     this.onSignal,
+    this.diagnostics,
     this.onPlaybackPriority,
     this.onAttempt,
     this.onDownload,
@@ -151,6 +152,7 @@ class PlayerRequest {
   final Widget? previewCover;
   final ValueChanged<PlaybackProgress>? onProgress;
   final void Function(PlayerSignal signal, int? value, String? error)? onSignal;
+  final RuntimeTrace? diagnostics;
   final ValueChanged<bool>? onPlaybackPriority;
   final ValueChanged<Map<String, dynamic>>? onAttempt;
   final ValueChanged<Episode>? onEpisodeChanged;

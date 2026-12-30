@@ -120,7 +120,7 @@ extension _KeyPlanning on _Planner {
     DateTime? until;
     try {
       for (final uri in _keySlots.keys) {
-        final response = await _get(uri);
+        final response = await _get(uri, key: true);
         try {
           grant.check(response.effective ?? uri);
           if (response.status != 200 ||

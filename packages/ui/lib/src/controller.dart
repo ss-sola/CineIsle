@@ -11,6 +11,8 @@ abstract class CineIsleController extends ChangeNotifier {
   List<UiVideo> get favorites;
   List<UiDownload> get downloads;
   final activityLog = ActivityLog();
+  bool get canExportLog => false;
+  Future<bool> exportLog(String contents) async => false;
   bool _autoWifi = true;
   bool get autoResumeWifi => _autoWifi;
   void setAutoResumeWifi(bool value) {
