@@ -14,6 +14,7 @@ on:
         options: [macos-26-intel, macos-26]
   push:
     branches: [main]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*', '[0-9]*.[0-9]*.[0-9]*']
     paths:
       - '.github/workflows/apple.yml'
       - 'apps/player/**'
@@ -70,6 +71,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Use the release version from the pushed tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 "$GITHUB_WORKSPACE/scripts/release.py" set-version
       - name: Prepare Flutter 3.50.4
         run: |
           set -euo pipefail
@@ -101,18 +107,9 @@ jobs:
         if: matrix.platform == 'macOS'
         id: mac
         run: flutter build macos --release --no-pub
-      - name: Launch the macOS app
+      - name: Sign locally, create DMG and test the installed macOS app
         if: matrix.platform == 'macOS' && steps.mac.outcome == 'success'
-        run: |
-          set -euo pipefail
-          binary="build/macos/Build/Products/Release/CineIsle.app/Contents/MacOS/CineIsle"
-          test -x "$binary"
-          "$binary" > "$RUNNER_TEMP/app-output.log" 2>&1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          sleep 8
-          if ! kill -0 "$pid"; then tail -60 "$RUNNER_TEMP/app-output.log"; exit 1; fi
-          echo "macOS release stayed running for eight seconds." >> "$GITHUB_STEP_SUMMARY"
+        run: bash "$GITHUB_WORKSPACE/scripts/qa/apple-package.sh" macOS
       - name: Build iOS Simulator app
         if: matrix.platform == 'iOS simulator'
         id: ios
@@ -153,11 +150,16 @@ jobs:
         run: |
           set -euo pipefail
           flutter build ios --release --no-codesign --no-pub
-          app=$(find build/ios/iphoneos -maxdepth 1 -name '*.app' -type d -print -quit)
-          test -n "$app"
-          binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
-          xcrun lipo "$app/$binary" -verify_arch arm64
-          echo "Unsigned arm64 iPhone build verified. Device installation requires signing." >> "$GITHUB_STEP_SUMMARY"
+          bash "$GITHUB_WORKSPACE/scripts/qa/apple-package.sh" iOS
+      - name: Save macOS disk image or unsigned iOS package
+        if: matrix.platform == 'macOS' || matrix.platform == 'iOS device'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform == 'macOS' && 'CineIsle-macOS' || 'CineIsle-iOS-unsigned' }}
+          path: ${{ runner.temp }}/Apple-artifact/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
       - name: Run Flutter tests on macOS
         if: "!cancelled() && matrix.platform == 'macOS' && steps.deps.outcome == 'success'"
         run: |
