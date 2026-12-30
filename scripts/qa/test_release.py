@@ -1,10 +1,13 @@
 """Offline checks for release planning, packaging, and the publication boundary."""
+import base64
+import hashlib
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from scripts import release as r
@@ -196,22 +199,32 @@ class ReleaseTest(unittest.TestCase):
             r.stage(self.artifacts, self.output)
 
     def test_pinned_rotation_and_legacy_signatures(self):
-        report = f"Signer #1 certificate SHA-256 digest: {sign_android.CURRENT}\n"
+        def pem(cert):
+            encoded = base64.b64encode(cert).decode()
+            return f"-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----\n"
+
+        report = "Signer (API 28+):\n" + pem(b"new")
         legacy = report + "Verified using v2 scheme (APK Signature Scheme v2): true"
         modern = report + "Verified using v3 scheme (APK Signature Scheme v3): true"
-        chain = (f"Signer #1 in lineage certificate SHA-256 digest: {sign_android.PREVIOUS}\n"
-                 "Has installed data capability: true\n"
-                 f"Signer #2 in lineage certificate SHA-256 digest: {sign_android.CURRENT}\n")
-        sign_android.verify_report(legacy, True)
-        sign_android.verify_report(modern, False, chain)
-        with self.assertRaises(ValueError):
-            sign_android.verify_report(modern, True)
-        with self.assertRaises(ValueError):
-            sign_android.verify_report(modern.replace(sign_android.CURRENT, "0" * 64), False, chain)
-        for invalid in (None, chain.replace("true", "false"),
-                        chain.replace(sign_android.PREVIOUS, "1" * 64)):
+        chain = ("Signer #1 in lineage:\n" + pem(b"old") +
+                 "Has installed data capability: true\nHas permission capability    : true\n"
+                 "Has shared UID capability: false\nHas rollback capability: false\n"
+                 "Has auth capability: false\nSigner #2 in lineage:\n" + pem(b"new"))
+        with patch.object(sign_android, "CURRENT", hashlib.sha256(b"new").hexdigest()), \
+             patch.object(sign_android, "PREVIOUS", hashlib.sha256(b"old").hexdigest()):
+            sign_android.verify_report(legacy, True)
+            sign_android.verify_report(modern, False, chain)
             with self.assertRaises(ValueError):
-                sign_android.verify_report(modern, False, invalid)
+                sign_android.verify_report(modern, True)
+            for invalid in (modern.replace(pem(b"new"), pem(b"another")), modern + pem(b"extra"), ""):
+                with self.assertRaises(ValueError):
+                    sign_android.verify_report(invalid, False, chain)
+            for invalid in (None, chain.replace("true", "false", 1),
+                            chain.replace("    : true", "    : false"),
+                            chain.replace("rollback capability: false", "rollback capability: true"),
+                            chain.replace(pem(b"old"), pem(b"other"))):
+                with self.assertRaises(ValueError):
+                    sign_android.verify_report(modern, False, invalid)
 
     def test_wrong_rotation_proof_is_rejected_before_signing(self):
         config = {sign_android.PREFIX + key: "YQ==" for key in

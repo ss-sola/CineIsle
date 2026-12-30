@@ -17,7 +17,7 @@ PREFIX = "CINEISLE_ANDROID_"
 # Public fingerprints only. Rotation requires reviewed changes to these pins.
 PREVIOUS = "9a7400d571e56c706050f14ee22cbec91bbbcd13cc6f133606aa46154054424a"
 CURRENT = "baca5ec942b15cf4cec30baa292ad75a7c7e4409af111bf5f752853b67ea0e38"
-LINEAGE = "aaae39d66794f2f881ed7c92a42ea32feab62a9d01b898520ce6bb95bbf2b206"
+LINEAGE = "cfb6b13c9a8a42360e923083ec355bcf118ab80ca352caaa15310c68f037e66f"
 
 
 def configuration(env):
@@ -41,26 +41,42 @@ def run_tool(command, env):
     return result.stdout.decode("utf-8", errors="replace")
 
 
+def certificates(report):
+    # Fingerprint the actual DER certificates; apksigner changes its display
+    # labels between versions and can include SDK information in the names.
+    pems = re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----",
+                      report, flags=re.DOTALL)
+    return [hashlib.sha256(base64.b64decode("".join(pem.split()), validate=True)).hexdigest()
+            for pem in pems]
+
+
 def verify_report(report, legacy, history=None):
-    certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})", report)
+    certs = certificates(report)
     if certs != [CURRENT]:
-        raise ValueError("Unexpected Android signing certificate")
+        raise ValueError(f"Unexpected APK signer. Received {len(certs)} certificate(s): {certs}")
     scheme = 2 if legacy else 3
     if not re.search(rf"Verified using v{scheme} scheme .*: true", report):
         raise ValueError(f"Missing APK v{scheme} signature")
     if not legacy:
-        chain = re.findall(r"in lineage certificate SHA-256 digest: ([a-fA-F0-9]{64})", history or "")
+        chain = certificates(history or "")
         old = (history or "").partition("Signer #2")[0]
-        if chain != [PREVIOUS, CURRENT] or "Has installed data capability: true" not in old:
+        if chain != [PREVIOUS, CURRENT]:
             raise ValueError("Missing proof of rotation from the published 0.9.2 signer")
+        # AndroidX defines a signature-protected receiver permission. Removing
+        # this grant prevents Android from upgrading the original installation.
+        for key, value in (("installed data", "true"), ("permission", "true"),
+                           ("shared UID", "false"), ("rollback", "false"), ("auth", "false")):
+            if not re.search(rf"Has {key} capability\s*:\s*{value}\b", old):
+                raise ValueError(f"Unexpected rotation capability: {key}")
 
 
 def sign(directory, env):
     release.verify(directory, release.FILES)
     store, alias, password, key_password, history = configuration(env)
     base = Path(env["ANDROID_HOME"]) / "build-tools"
-    tools = max((p for p in base.iterdir() if re.fullmatch(r"\d+\.\d+\.\d+", p.name)),
-                key=lambda p: tuple(map(int, p.name.split("."))))
+    tools = base / "36.0.0"
+    if not (tools / "lib/apksigner.jar").is_file():
+        raise RuntimeError("Android SDK Build Tools 36.0.0 required for signing")
     signer = ["java", "-Duser.language=en", "-jar", str(tools / "lib/apksigner.jar")]
     ext = ".exe" if os.name == "nt" else ""
     child = {k: v for k, v in env.items() if not k.startswith(PREFIX)}
@@ -93,9 +109,9 @@ def sign(directory, env):
                       "--v1-signing-enabled", "false", "--v3-signing-enabled", "true",
                       "--v4-signing-enabled", "false", *options, "--out", str(destination),
                       str(apk)], dict(child, STORE_PASS=password, KEY_PASS=key_password))
-            report = run_tool([*signer, "verify", "--verbose", "--print-certs", str(destination)], child)
+            report = run_tool([*signer, "verify", "--verbose", "--print-certs-pem", str(destination)], child)
             embedded = None if legacy else run_tool(
-                [*signer, "lineage", "--in", str(destination), "--print-certs"], child)
+                [*signer, "lineage", "--in", str(destination), "--print-certs-pem"], child)
             verify_report(report, legacy, embedded)
             run_tool([*signer, "verify", "--min-sdk-version", str(level),
                       "--max-sdk-version", str(level), str(destination)], child)
