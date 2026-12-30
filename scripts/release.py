@@ -1,0 +1,207 @@
+"""Prepare versioned builds and publish only verified CineIsle artifacts."""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+ANDROID = "CineIsle-Android"
+WINDOWS = "CineIsle-Windows-and-plugins"
+PLAYER = "CineIsle-Windows-x64.zip"
+PLUGINS = "CineIsle-plugins.zip"
+CHECKSUMS = "SHA256SUMS.txt"
+APKS = {f"CineIsle-{abi}.apk": f"CineIsle-Android-{abi}.apk"
+        for abi in ("arm64-v8a", "x86_64")}
+FILES = (*APKS.values(), PLAYER, PLUGINS)
+VERSION = re.compile(r"^version: ([^\s+]+)(\+\d+)?[ \t]*$", re.MULTILINE)
+
+
+def version(tag):
+    name = tag.removeprefix("v")
+    part = r"(?:0|[1-9][0-9]*)"
+    if not re.fullmatch(rf"{part}\.{part}\.{part}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", name):
+        raise ValueError("Expected v1.2.3, 1.2.3 or a prerelease such as v1.2.3-rc.1")
+    for identifier in name.partition("-")[2].split("."):
+        if identifier.isdecimal() and len(identifier) > 1 and identifier.startswith("0"):
+            raise ValueError("Prerelease numbers cannot have leading zeros")
+    return name
+
+
+def set_version(tag, root=ROOT):
+    """Change only the runner's checkout. Keep the project's +build number."""
+    name = version(tag)
+    spec = root / "apps/player/pubspec.yaml"
+    text, count = VERSION.subn(lambda m: "version: " + name + (m[2] or ""),
+                               spec.read_text("utf8"))
+    if count != 1:
+        raise ValueError("Expected one Flutter app version")
+    guide = root / "docs/windows-portable.txt"
+    title, separator, rest = guide.read_text("utf8").partition("\n")
+    title, count = re.subn(r"(?<=CineIsle )\S+", name, title)
+    if count != 1:
+        raise ValueError("Missing portable guide version")
+    spec.write_bytes(text.encode())
+    guide.write_bytes((title + separator + rest).encode())
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify(directory, expected):
+    manifest = directory / CHECKSUMS
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("Missing checksums")
+    seen = set()
+    for line in manifest.read_text("ascii").splitlines():
+        digest, _, name = line.partition("  ")
+        if name not in expected or name in seen:
+            raise ValueError("Unexpected or repeated checksum entry")
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size or sha(path) != digest:
+            raise ValueError(f"Missing or damaged artifact: {name}")
+        seen.add(name)
+    if seen != set(expected):
+        raise ValueError("Incomplete checksums")
+
+
+def stage(artifacts, output):
+    android, windows = artifacts / ANDROID, artifacts / WINDOWS
+    verify(android, {*APKS, PLUGINS, "LICENSE", "NOTICE"})
+    verify(windows, {PLAYER, PLUGINS})
+    # Compare files, not ZIP metadata or the compression library version.
+    with zipfile.ZipFile(android / PLUGINS) as a, zipfile.ZipFile(windows / PLUGINS) as w:
+        if not a.namelist() or a.namelist() != w.namelist() or any(
+            a.read(key) != w.read(key) for key in a.namelist()
+        ):
+            raise ValueError("Android and Windows plugins differ")
+    output.mkdir(parents=True, exist_ok=False)
+    for original, final in APKS.items():
+        shutil.copyfile(android / original, output / final)
+    shutil.copyfile(windows / PLAYER, output / PLAYER)
+    shutil.copyfile(android / PLUGINS, output / PLUGINS)
+    checksums = "".join(f"{sha(output / name)}  {name}\n" for name in sorted(FILES))
+    (output / CHECKSUMS).write_bytes(checksums.encode("ascii"))
+    verify(output, FILES)
+    print(checksums, end="")
+
+
+def github(method, path, payload=None):
+    """Send the job token only to the two fixed GitHub endpoints. Never follow redirects."""
+    file = isinstance(payload, Path)
+    host = "uploads.github.com" if file else "api.github.com"
+    body = payload.read_bytes() if file else json.dumps(payload).encode() if payload else None
+    content_type = {".zip": "application/zip", ".apk": "application/vnd.android.package-archive",
+                    ".txt": "text/plain"}[payload.suffix] if file else "application/json"
+    headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+               "Accept": "application/vnd.github+json", "User-Agent": "CineIsle-release",
+               "Content-Type": content_type}
+    connection = http.client.HTTPSConnection(host, timeout=300)
+    try:
+        connection.request(method, f"/repos/{os.environ['GITHUB_REPOSITORY']}/{path}", body, headers)
+        response = connection.getresponse()
+        data = response.read()
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"GitHub {method} {path}: HTTP {response.status}")
+        return json.loads(data)
+    finally:
+        connection.close()
+
+
+def find_release(api, tag):
+    page = 1
+    while True:
+        items = api("GET", f"releases?per_page=100&page={page}")
+        for item in items:
+            if item["tag_name"] == tag:
+                return item
+        if len(items) < 100:
+            return None
+        page += 1
+
+
+def check_tag(api, tag, commit):
+    obj = api("GET", f"git/ref/tags/{tag}")["object"]
+    while obj["type"] == "tag":  # Annotated tags point to tag objects.
+        obj = api("GET", "git/tags/" + obj["sha"])["object"]
+    if obj["type"] != "commit" or obj["sha"] != commit:
+        raise ValueError("The tag no longer matches the tested commit")
+
+
+def publish(tag, commit, directory, api=github):
+    name = version(tag)
+    prerelease = "-" in name
+    verify(directory, FILES)
+    check_tag(api, tag, commit)
+    marker = f"<!-- cineisle-release:{commit} -->"
+    release = find_release(api, tag)
+    if release and not release["draft"]:
+        print(f"{tag} already published. Leaving existing files unchanged.")
+        return
+    if release and (marker not in (release["body"] or "") or release["target_commitish"] != commit):
+        raise ValueError("An unrelated draft already exists. Leaving it unchanged.")
+    if not release:
+        release = api("POST", "releases", {
+            "tag_name": tag, "target_commitish": commit, "name": f"CineIsle {name}",
+            "draft": True, "prerelease": prerelease, "generate_release_notes": True,
+            "body": "### 安装与更新\n\n"
+                    "- Windows x64 请完整解压 `CineIsle-Windows-x64.zip`，运行 `CineIsle/cineisle.exe`。\n"
+                    "- Android 手机通常选择 `arm64-v8a`，x86_64 模拟器选择 `x86_64`。"
+                    "APK 使用临时开发签名，不同构建可能无法直接覆盖安装，请先备份数据。\n"
+                    "- 片源独立安装。在「片源 → 添加片源」中导入 `CineIsle-plugins.zip`。\n"
+                    "- 用 `SHA256SUMS.txt` 校验下载文件。\n\n" + marker,
+        })
+    endpoint = f"releases/{release['id']}"
+    expected = {n: "sha256:" + sha(directory / n) for n in (*FILES, CHECKSUMS)}
+
+    def verified_assets():
+        current = api("GET", endpoint)
+        if not current["draft"] or current["tag_name"] != tag:
+            raise ValueError("Draft changed during upload")
+        found = set()
+        for asset in current["assets"]:
+            key = asset["name"]
+            if (key not in expected or key in found or asset["state"] != "uploaded"
+                    or asset.get("digest") != expected[key]):
+                raise ValueError("Conflicting or incomplete assets. Leaving draft unpublished.")
+            found.add(key)
+        return found
+
+    existing = verified_assets()
+    for key in expected:
+        if key not in existing:
+            api("POST", f"{endpoint}/assets?name={key}", directory / key)
+    if verified_assets() != set(expected):
+        raise ValueError("Incomplete release, kept as a draft")
+    check_tag(api, tag, commit)
+    result = api("PATCH", endpoint, {"draft": False, "prerelease": prerelease,
+                                     "make_latest": "false" if prerelease else "legacy"})
+    if result["draft"]:
+        raise RuntimeError("Release is still a draft")
+    print(result["html_url"])
+
+
+if __name__ == "__main__":
+    command, = sys.argv[1:]
+    tag = os.environ.get("RELEASE_TAG", "")
+    if command == "plan":
+        if not tag:
+            tag = "v" + VERSION.search((ROOT / "apps/player/pubspec.yaml").read_text("utf8"))[1]
+        version(tag)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
+            print("tag=" + tag, file=output)
+    elif command == "set-version":
+        set_version(tag)
+    elif command == "stage":
+        stage(Path("artifacts"), Path("release"))
+    elif command == "publish":
+        if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/tags/" + tag:
+            raise ValueError("Publication requires a tag push")
+        publish(tag, os.environ["TESTED_COMMIT"], Path("release"))
+    else:
+        raise ValueError("Unknown release command")

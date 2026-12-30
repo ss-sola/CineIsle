@@ -1,6 +1,11 @@
 name: Android and Windows
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
   push:
     branches: [main]
     paths:
@@ -10,6 +15,7 @@ on:
       - 'pubspec.*'
       - 'scripts/qa/**'
       - 'scripts/package_windows.py'
+      - 'scripts/release.py'
       - 'scripts/package_plugins.py'
       - 'docs/windows-portable.txt'
       - 'LICENSE'
@@ -24,6 +30,7 @@ on:
       - 'pubspec.*'
       - 'scripts/qa/**'
       - 'scripts/package_windows.py'
+      - 'scripts/release.py'
       - 'scripts/package_plugins.py'
       - 'docs/windows-portable.txt'
       - 'LICENSE'
@@ -34,8 +41,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: android-windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 env:
   FLUTTER_SUPPRESS_ANALYTICS: 'true'
   DART_SUPPRESS_ANALYTICS: 'true'
@@ -49,6 +56,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Apply the release version to this checkout
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python scripts/release.py set-version
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -81,6 +93,8 @@ jobs:
           export CINEISLE_QA_PLUGIN_ZIP="$GITHUB_WORKSPACE/out/CineIsle-plugins.zip"
           (cd apps/player && flutter test --no-pub test/plugin_batch_test.dart -r expanded)
       - name: Build and verify Android test packages
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         working-directory: apps/player
         run: |
           set -euo pipefail
@@ -90,6 +104,11 @@ jobs:
             apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
             "$tools/apksigner" verify --verbose "$apk"
             "$tools/zipalign" -c -P 16 4 "$apk"
+            if [ -n "$RELEASE_TAG" ]; then
+              "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/$abi-manifest.txt"
+              grep -Fq "versionName='${RELEASE_TAG#v}'" "$RUNNER_TEMP/$abi-manifest.txt"
+              grep -Fq "native-code: '$abi'" "$RUNNER_TEMP/$abi-manifest.txt"
+            fi
             cp "$apk" "$GITHUB_WORKSPACE/out/CineIsle-$abi.apk"
           done
           cp "$GITHUB_WORKSPACE/LICENSE" "$GITHUB_WORKSPACE/NOTICE" "$GITHUB_WORKSPACE/out"
@@ -110,6 +129,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Apply the release version to this checkout
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python scripts/release.py set-version
       - uses: NuGet/setup-nuget@v3
       - name: Prepare Flutter 3.50.4
         shell: pwsh
@@ -131,8 +155,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'Dependency resolution failed' }
           flutter build windows --release --no-pub --target=lib/main.dart
       - name: Package desktop executable and standalone plugins
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         shell: pwsh
         run: |
+          if ($env:RELEASE_TAG) {
+            $version = $env:RELEASE_TAG -creplace '^v', ''
+            $exe = Get-Item 'apps/player/build/windows/x64/runner/Release/cineisle.exe'
+            if (($exe.VersionInfo.FileVersion -split '\+')[0] -cne $version) { throw 'Unexpected Windows version' }
+          }
           python scripts/package_windows.py --output out
           if ($LASTEXITCODE) { throw 'Packaging failed' }
           $env:CINEISLE_QA_PLUGIN_ZIP = (Resolve-Path 'out/CineIsle-plugins.zip').Path

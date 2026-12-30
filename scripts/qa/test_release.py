@@ -1,0 +1,177 @@
+"""Offline checks for release planning, packaging, and the publication boundary."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+from scripts import release as r
+
+
+COMMIT = "a" * 40
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.commit = COMMIT
+        self.draft = None
+        self.writes = []
+        self.annotated = False
+        self.fail_upload = None
+
+    def __call__(self, method, path, data=None):
+        if method == "GET":
+            if path.startswith("git/ref/tags/"):
+                if self.annotated:
+                    return {"object": {"type": "tag", "sha": "tag123"}}
+                return {"object": {"type": "commit", "sha": self.commit}}
+            if path == "git/tags/tag123":
+                return {"object": {"type": "commit", "sha": self.commit}}
+            if path.startswith("releases?"):
+                return [self.draft] if self.draft else []
+            if path == "releases/123":
+                return self.draft
+        self.writes.append((method, path))
+        if method == "POST" and path == "releases":
+            if self.draft or not data["draft"]:
+                raise AssertionError("Expected a single draft")
+            self.draft = dict(data, id=123, assets=[], html_url="https://example.org/release")
+        elif method == "POST" and path.startswith("releases/123/assets?name="):
+            if self.fail_upload == data.name:
+                raise ConnectionError("Upload interrupted")
+            self.draft["assets"].append({
+                "state": "uploaded", "name": data.name, "digest": "sha256:" + r.sha(data),
+            })
+        elif method == "PATCH" and path == "releases/123":
+            if len(self.draft["assets"]) != 5 or data["draft"]:
+                raise AssertionError("Incomplete release")
+            self.draft.update(data)
+        else:
+            raise AssertionError((method, path))
+        return self.draft
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.artifacts = self.root / "artifacts"
+        self.output = self.root / "out"
+        self.api = FakeGitHub()
+        for platform, files in [
+            (r.WINDOWS, [r.PLAYER, r.PLUGINS]),
+            (r.ANDROID, [*r.APKS, r.PLUGINS, "LICENSE", "NOTICE"]),
+        ]:
+            directory = self.artifacts / platform
+            directory.mkdir(parents=True)
+            for name in files:
+                if name == r.PLUGINS:
+                    with zipfile.ZipFile(directory / name, "w") as archive:
+                        archive.writestr("plugins/01-example.json", b"{}")
+                else:
+                    (directory / name).write_bytes(name.encode())
+            self.manifest(directory, files)
+
+    @staticmethod
+    def manifest(directory, files):
+        (directory / r.CHECKSUMS).write_text(
+            "".join(f"{r.sha(directory / f)}  {f}\n" for f in files), encoding="ascii")
+
+    def test_supported_tags_and_checkout_version(self):
+        self.assertEqual(r.version("0.10.1"), "0.10.1")
+        self.assertEqual(r.version("v0.10.1-rc.1"), "0.10.1-rc.1")
+        for tag in ["", "foo", "v1.2", "v01.2.3", "1.0.0-", "1.2.3-rc.01",
+                    "v1.2.3\nfoo=bar", "1.2.3+5", "v1.2.3/other", "1.2.3;exit"]:
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                r.version(tag)
+        spec = self.root / "apps/player/pubspec.yaml"
+        guide = self.root / "docs/windows-portable.txt"
+        for f in spec, guide:
+            f.parent.mkdir(parents=True)
+        spec.write_bytes(b"name: cineisle\nversion: 0.9.2+14\n")
+        guide.write_bytes("映屿 CineIsle 0.9.2 · Windows\n说明\n".encode())
+        r.set_version("v1.2.3-rc.1", self.root)
+        self.assertIn("version: 1.2.3-rc.1+14", spec.read_text("utf8"))
+        self.assertIn("CineIsle 1.2.3-rc.1 · Windows", guide.read_text("utf8"))
+
+    def test_allowlist_and_corrupt_input(self):
+        (self.artifacts / r.WINDOWS / "local.db").write_bytes(b"ignored")
+        r.stage(self.artifacts, self.output)
+        self.assertEqual({p.name for p in self.output.iterdir()}, {*r.FILES, r.CHECKSUMS})
+        (self.artifacts / r.WINDOWS / r.PLAYER).write_bytes(b"damaged")
+        with self.assertRaises(ValueError):
+            r.stage(self.artifacts, self.root / "broken")
+
+    def test_different_plugin_archives_do_not_ship(self):
+        directory = self.artifacts / r.WINDOWS
+        with zipfile.ZipFile(directory / r.PLUGINS, "w") as archive:
+            archive.writestr("plugins/01-example.json", b'{"changed":true}')
+        self.manifest(directory, [r.PLAYER, r.PLUGINS])
+        with self.assertRaises(ValueError):
+            r.stage(self.artifacts, self.output)
+
+    def test_annotated_tag_publishes_once(self):
+        self.api.annotated = True
+        r.stage(self.artifacts, self.output)
+        r.publish("v1.2.3", COMMIT, self.output, self.api)
+        self.assertFalse(self.api.draft["draft"])
+        self.assertFalse(self.api.draft["prerelease"])
+        self.assertEqual(len(self.api.writes), 7)
+        r.publish("v1.2.3", COMMIT, self.output, self.api)
+        self.assertEqual(len(self.api.writes), 7)
+
+    def test_retry_finishes_only_missing_assets_and_preserves_latest(self):
+        r.stage(self.artifacts, self.output)
+        self.api.fail_upload = r.PLUGINS
+        with self.assertRaises(ConnectionError):
+            r.publish("1.2.3-rc.1", COMMIT, self.output, self.api)
+        self.assertTrue(self.api.draft["draft"])
+        self.api.fail_upload = None
+        r.publish("1.2.3-rc.1", COMMIT, self.output, self.api)
+        self.assertTrue(self.api.draft["prerelease"])
+        self.assertEqual(self.api.draft["make_latest"], "false")
+        self.assertEqual(len(self.api.draft["assets"]), 5)
+
+    def test_disallow_unrelated_draft_or_moved_tag(self):
+        r.stage(self.artifacts, self.output)
+        self.api.draft = {"draft": True, "tag_name": "1.2.3", "body": "user-owned"}
+        with self.assertRaises(ValueError):
+            r.publish("1.2.3", COMMIT, self.output, self.api)
+        self.api.commit = "b" * 40
+        with self.assertRaises(ValueError):
+            r.publish("1.2.3", COMMIT, self.output, self.api)
+        self.assertFalse(self.api.writes)
+
+    def test_remote_mismatch_or_late_tag_move_leaves_draft(self):
+        r.stage(self.artifacts, self.output)
+        for failure in ("checksum", "tag"):
+            api = FakeGitHub()
+
+            def interfere(method, path, data=None):
+                result = api(method, path, data)
+                if method == "POST" and isinstance(data, Path):
+                    if failure == "checksum":
+                        api.draft["assets"][0]["digest"] = "wrong"
+                    else:
+                        api.commit = "b" * 40
+                return result
+
+            with self.subTest(failure=failure), self.assertRaises(ValueError):
+                r.publish("v1.2.3", COMMIT, self.output, interfere)
+            self.assertTrue(api.draft["draft"])
+            self.assertNotIn(("PATCH", "releases/123"), api.writes)
+
+    def test_manual_run_cannot_publish_even_when_dispatched_from_a_tag(self):
+        env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",
+                   GITHUB_REF="refs/tags/v1.2.3", RELEASE_TAG="v1.2.3")
+        result = subprocess.run([sys.executable, str(r.ROOT / "scripts/release.py"), "publish"],
+                                env=env, cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Publication requires a tag push", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

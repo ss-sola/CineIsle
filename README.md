@@ -14,18 +14,35 @@
 - 播放时拔出有线耳机或断开蓝牙耳机会自动暂停。重新连接后点播放继续，可在「设置 → 播放偏好」中关闭。识别取决于系统和音频驱动报告的输出类型。
 - 授权的点播内容支持分片下载、暂停、校验和续传。受保护、禁止保存或不支持的内容不会作为离线任务合并。
 
-## 获取测试包
+## 下载
 
-打开 [Android 与 Windows 构建](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml)，选择最近一次成功的任务，在 Artifacts 中下载对应平台的压缩包。构建产物保留 7 天，每个压缩包中都附有 SHA-256 校验清单。
+在 [GitHub Releases](https://github.com/ss-sola/CineIsle/releases/latest) 下载安装包和独立插件包。首次使用时，打开「片源 → 添加片源」，直接选择 `CineIsle-plugins.zip` 导入。请勿将 GitHub 的 Source code 压缩包作为插件导入。
 
-| 下载项 | 内容 |
+| 文件 | 用途 |
 | --- | --- |
-| `CineIsle-Android` | ARM64 手机和 x86_64 模拟器的 APK，另附独立插件包。使用临时开发签名，跨构建直接覆盖安装可能失败。 |
-| `CineIsle-Windows-and-plugins` | Windows x64 便携版及独立插件压缩包。解压主程序后运行，按需导入插件。 |
+| [Windows x64 便携版](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-Windows-x64.zip) | 完整解压到可写目录，运行 `CineIsle/cineisle.exe` |
+| [Android ARM64](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-Android-arm64-v8a.apk) | 大多数 Android 手机和平板 |
+| [Android x86_64](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-Android-x86_64.apk) | x86_64 设备或模拟器 |
+| [独立插件包](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-plugins.zip) | 两个平台共用，按需安装 |
+| [SHA256SUMS.txt](https://github.com/ss-sola/CineIsle/releases/latest/download/SHA256SUMS.txt) | 核对以上四个文件 |
 
-首次使用时解压从 Actions 下载的外层压缩包，打开应用中的「片源 → 添加片源」，选择其中的 `CineIsle-plugins.zip` 导入。只需要插件时，可在源码根目录运行 `python scripts/package_plugins.py --output out`。打包仅校验文件、字段和规则，站点可用性以实际访问为准。
+Android APK 使用开发签名。Actions 构建使用临时密钥，跨版本可能无法覆盖安装。请先备份数据再处理签名冲突。iOS 与 macOS 的构建和启动验证见 [Apple 检查](docs/apple-checks.md)。
 
-Android 与 Windows 采用独立作业。应用、模块、依赖、插件和构建脚本的变更会自动触发检查，也可以在 Actions 手动运行。Windows 会验证桌面包并运行全量测试，Android 会检查 APK 签名和 16 KB 对齐。
+开发中的测试包可从 [Android 和 Windows 构建记录](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml) 下载，保留 7 天。只需插件时也可以运行 `python scripts/package_plugins.py --output out`。
+
+## 发布版本
+
+将版本标签推送到包含 [Release 工作流](https://github.com/ss-sola/CineIsle/actions/workflows/release.yml) 的提交。以发布 0.9.3 为例，在目标提交上运行以下命令。
+
+```sh
+git tag -a v0.9.3 -m "CineIsle 0.9.3"
+git push origin v0.9.3
+```
+
+- 支持 `v0.9.3` 或 `0.9.3`。同一版本只推送其中一种。`v0.9.3-rc.1` 等带预发布后缀的标签会发布为 Pre-release，不替换最新正式版。
+- 工作流在临时检出目录中用标签设置应用版本和便携版说明，保留 `apps/player/pubspec.yaml` 中 `+` 后的构建号。如需递增构建号，请在打标签前提交修改。
+- Android 和 Windows 分别构建并测试。两端插件内容一致、附件校验通过后，工作流上传到草稿，复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。上传中断后可重跑失败的作业，仅补传同一草稿中尚缺的文件。
+- 在 Actions 的 Release 页面选择 Run workflow 可演练整个打包流程。手动运行仅生成 `CineIsle-Release` 测试产物，不创建标签，也不发布或修改 Release。
 
 ## 开发
 
