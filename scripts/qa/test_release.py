@@ -46,7 +46,7 @@ class FakeGitHub:
                 "state": "uploaded", "name": data.name, "digest": "sha256:" + r.sha(data),
             })
         elif method == "PATCH" and path == "releases/123":
-            if len(self.draft["assets"]) != 5 or data["draft"]:
+            if len(self.draft["assets"]) != len(r.FILES) + 1 or data["draft"]:
                 raise AssertionError("Incomplete release")
             self.draft.update(data)
         else:
@@ -117,33 +117,33 @@ class ReleaseTest(unittest.TestCase):
     def test_annotated_tag_publishes_once(self):
         self.api.annotated = True
         r.stage(self.artifacts, self.output)
-        r.publish("v1.2.3", COMMIT, self.output, self.api)
+        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
         self.assertFalse(self.api.draft["draft"])
         self.assertFalse(self.api.draft["prerelease"])
-        self.assertEqual(len(self.api.writes), 7)
-        r.publish("v1.2.3", COMMIT, self.output, self.api)
-        self.assertEqual(len(self.api.writes), 7)
+        self.assertEqual(len(self.api.writes), len(r.FILES) + 3)
+        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
+        self.assertEqual(len(self.api.writes), len(r.FILES) + 3)
 
     def test_retry_finishes_only_missing_assets_and_preserves_latest(self):
         r.stage(self.artifacts, self.output)
         self.api.fail_upload = r.PLUGINS
         with self.assertRaises(ConnectionError):
-            r.publish("1.2.3-rc.1", COMMIT, self.output, self.api)
+            r.publish("1.2.3-rc.1", COMMIT, self.output, self.api, signed=True)
         self.assertTrue(self.api.draft["draft"])
         self.api.fail_upload = None
-        r.publish("1.2.3-rc.1", COMMIT, self.output, self.api)
+        r.publish("1.2.3-rc.1", COMMIT, self.output, self.api, signed=True)
         self.assertTrue(self.api.draft["prerelease"])
         self.assertEqual(self.api.draft["make_latest"], "false")
-        self.assertEqual(len(self.api.draft["assets"]), 5)
+        self.assertEqual(len(self.api.draft["assets"]), len(r.FILES) + 1)
 
     def test_disallow_unrelated_draft_or_moved_tag(self):
         r.stage(self.artifacts, self.output)
         self.api.draft = {"draft": True, "tag_name": "1.2.3", "body": "user-owned"}
         with self.assertRaises(ValueError):
-            r.publish("1.2.3", COMMIT, self.output, self.api)
+            r.publish("1.2.3", COMMIT, self.output, self.api, signed=True)
         self.api.commit = "b" * 40
         with self.assertRaises(ValueError):
-            r.publish("1.2.3", COMMIT, self.output, self.api)
+            r.publish("1.2.3", COMMIT, self.output, self.api, signed=True)
         self.assertFalse(self.api.writes)
 
     def test_remote_mismatch_or_late_tag_move_leaves_draft(self):
@@ -161,13 +161,17 @@ class ReleaseTest(unittest.TestCase):
                 return result
 
             with self.subTest(failure=failure), self.assertRaises(ValueError):
-                r.publish("v1.2.3", COMMIT, self.output, interfere)
+                r.publish("v1.2.3", COMMIT, self.output, interfere, signed=True)
             self.assertTrue(api.draft["draft"])
             self.assertNotIn(("PATCH", "releases/123"), api.writes)
 
-    def test_signing_is_optional_and_partial_or_invalid_configuration_fails(self):
+    def test_incomplete_signing_never_falls_back_to_the_debug_key(self):
         r.stage(self.artifacts, self.output)
-        self.assertFalse(sign_android.sign(self.output, {}))
+        with self.assertRaises(ValueError):
+            sign_android.sign(self.output, {})
+        with self.assertRaises(ValueError):
+            r.publish("v1.2.3", COMMIT, self.output, self.api)
+        self.assertFalse(self.api.writes)
         with self.assertRaises(ValueError):
             sign_android.sign(self.output, {"CINEISLE_ANDROID_KEY_ALIAS": "demo"})
         with self.assertRaises(ValueError):
@@ -180,7 +184,40 @@ class ReleaseTest(unittest.TestCase):
         r.stage(self.artifacts, self.output)
         r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
         self.assertNotIn("临时开发签名", self.api.draft["body"])
-        self.assertIn("仓库配置的签名", self.api.draft["body"])
+        self.assertIn("固定签名", self.api.draft["body"])
+        self.assertIn("7-8", self.api.draft["body"])
+
+    def test_both_android_generations_are_required(self):
+        self.assertEqual(len(r.APKS), 4)
+        self.assertIn("CineIsle-Android-arm64-v8a.apk", r.FILES)
+        self.assertIn("CineIsle-Android-7-8-x86_64.apk", r.FILES)
+        (self.artifacts / r.ANDROID / "CineIsle-7-8-arm64-v8a.apk").unlink()
+        with self.assertRaises(ValueError):
+            r.stage(self.artifacts, self.output)
+
+    def test_pinned_rotation_and_legacy_signatures(self):
+        report = f"Signer #1 certificate SHA-256 digest: {sign_android.CURRENT}\n"
+        legacy = report + "Verified using v2 scheme (APK Signature Scheme v2): true"
+        modern = report + "Verified using v3 scheme (APK Signature Scheme v3): true"
+        chain = (f"Signer #1 in lineage certificate SHA-256 digest: {sign_android.PREVIOUS}\n"
+                 "Has installed data capability: true\n"
+                 f"Signer #2 in lineage certificate SHA-256 digest: {sign_android.CURRENT}\n")
+        sign_android.verify_report(legacy, True)
+        sign_android.verify_report(modern, False, chain)
+        with self.assertRaises(ValueError):
+            sign_android.verify_report(modern, True)
+        with self.assertRaises(ValueError):
+            sign_android.verify_report(modern.replace(sign_android.CURRENT, "0" * 64), False, chain)
+        for invalid in (None, chain.replace("true", "false"),
+                        chain.replace(sign_android.PREVIOUS, "1" * 64)):
+            with self.assertRaises(ValueError):
+                sign_android.verify_report(modern, False, invalid)
+
+    def test_wrong_rotation_proof_is_rejected_before_signing(self):
+        config = {sign_android.PREFIX + key: "YQ==" for key in
+                  ("KEYSTORE_BASE64", "KEY_ALIAS", "STORE_PASSWORD", "KEY_PASSWORD", "LINEAGE_BASE64")}
+        with self.assertRaisesRegex(ValueError, "lineage"):
+            sign_android.configuration(config)
 
     def test_manual_run_cannot_publish_even_when_dispatched_from_a_tag(self):
         env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",

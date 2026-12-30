@@ -6,9 +6,21 @@ iOS 设备版、iOS 模拟器和 macOS 分别使用独立的 GitHub Actions 作�
 
 在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。`Platform to check` 默认选 `Both`，运行全部三个作业。也可以选择 `macOS`、`iOS`、`iOS device` 或 `iOS simulator`。选择 `iOS` 时，模拟器和设备版并行验证。默认使用 `macos-26-intel`，也可选择 `macos-26` 在 Apple 芯片上运行。某类机器排队超时后，可单独重试受影响的平台。涉及应用、共享模块或 Apple 流程的变更会在主分支与拉取请求中触发验证。
 
-- macOS 构建 Release 应用，启动并检查进程，运行 Flutter 测试。
-- iOS 构建模拟器应用，安装到临时 iPhone 模拟器，启动并捕获画面。设备版作业从干净目录单独编译无签名 Release 应用，并核对实际可执行文件包含 arm64 架构。
-- 日志中的编译、启动、测试结果分别记录。无签名产物不能直接安装到真机。
+## 安装与验证
+
+在运行详情页的 Artifacts 下载对应文件，解压外层 ZIP。推送版本标签时也会自动构建。测试包保留 14 天，包内附 SHA-256 校验清单。
+
+### Mac
+
+`CineIsle-macOS` 中的 `CineIsle-macOS.dmg` 是临时签名、未经公证的测试包。打开镜像，将 CineIsle 拖入 Applications 后启动。README.txt 列出镜像中的 CPU 架构。若系统阻止运行，请先确认来源与校验值。有关系统提示和允许打开可信应用的条件，参见 [Apple 官方说明](https://support.apple.com/102445)。不需要关闭系统安全保护。面向公众的标准分发需要 Developer ID 签名和公证。
+
+工作流验证镜像、挂载、复制应用、复核代码签名，并从副本启动应用。云主机启动验证不覆盖下载后 Gatekeeper 在用户设备上的全部检查。
+
+### iPhone 和 iPad
+
+`CineIsle-iOS-unsigned` 中的 `CineIsle-iOS-unsigned.ipa` 含 iOS 设备版 ARM64 应用，不能直接点击安装。设备持有人需要在自己的设备上取得有效的 Apple 开发签名和描述文件。使用 Windows 的个人开发者可以参考 [AltStore Classic 的 Windows 安装指南](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows)，用自己控制的 Apple 账号在本机完成签名。免费个人签名通常需每 7 天刷新。请勿把密码或验证码发给项目维护者。
+
+模拟器作业独立编译、安装、启动应用并上传 `iphone-startup` 截图。模拟器结果无法证明用户设备已经签名或可以直接安装。若要免去个人重签，需要开发者账号和适用的 Apple 分发渠道。
 
 ## 本地开发
 

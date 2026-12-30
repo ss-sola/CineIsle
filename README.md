@@ -24,9 +24,17 @@
 | [Android ARM64](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-Android-arm64-v8a.apk) | 大多数 Android 手机和平板 |
 | [Android x86_64](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-Android-x86_64.apk) | x86_64 设备或模拟器 |
 | [独立插件包](https://github.com/ss-sola/CineIsle/releases/latest/download/CineIsle-plugins.zip) | 两个平台共用，按需安装 |
-| [SHA256SUMS.txt](https://github.com/ss-sola/CineIsle/releases/latest/download/SHA256SUMS.txt) | 核对以上四个文件 |
+| [SHA256SUMS.txt](https://github.com/ss-sola/CineIsle/releases/latest/download/SHA256SUMS.txt) | 核对该版下载文件 |
 
-0.9.2 使用开发签名。未配置固定签名时，Actions 构建使用临时密钥，跨版本可能无法覆盖安装。请先备份数据再处理签名冲突。iOS 与 macOS 的构建和启动验证见 [Apple 检查](docs/apple-checks.md)。
+### Android 升级
+
+- 官方 Release 的 `v0.9.2` 使用旧签名。后续版本的普通 APK 面向 Android 9 及以上，使用项目专用固定证书，携带从原证书迁移的签名轮换证明。使用相同架构的普通 APK 覆盖安装即可，无需先卸载。
+- Android 7 和 8 请选文件名含 `7-8` 的兼容包。旧系统不支持证书轮换，首次从 `0.9.2` 换到新签名时需要先备份数据、再卸载旧版。以后的兼容包沿用同一固定证书。
+- 普通 Actions 测试构建、第三方改签的 APK 可能使用其他证书。请从 Releases 获取日常使用的正式包，发生签名冲突时不要直接卸载。
+
+### Apple 测试包
+
+在 [Apple Actions](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中下载 `CineIsle-macOS` 或 `CineIsle-iOS-unsigned`。Mac 的 DMG 使用临时签名，未公证。iPhone 的 IPA 需要设备持有人另行签名才能安装。详见 [Apple 使用说明](docs/apple-checks.md)。
 
 开发中的测试包可从 [Android 和 Windows 构建记录](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml) 下载，保留 7 天。只需插件时也可以运行 `python scripts/package_plugins.py --output out`。
 
@@ -40,22 +48,23 @@ git push origin v0.9.3
 ```
 
 - 支持 `v0.9.3` 或 `0.9.3`。同一版本只推送其中一种。`v0.9.3-rc.1` 等带预发布后缀的标签会发布为 Pre-release，不替换最新正式版。
-- 工作流在临时检出目录中用标签设置应用版本和便携版说明，保留 `apps/player/pubspec.yaml` 中 `+` 后的构建号。如需递增构建号，请在打标签前提交修改。
-- Android 和 Windows 分别构建并测试。两端插件内容一致、附件校验通过后，工作流上传到草稿，复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。上传中断后可重跑失败的作业，仅补传同一草稿中尚缺的文件。
-- 在 Actions 的 Release 页面选择 Run workflow 可演练整个打包流程。手动运行仅生成 `CineIsle-Release` 测试产物，不创建标签，也不发布或修改 Release。
+- 标签确定应用版本名。Android Release 的基础 `versionCode` 采用 `10000 + Release 工作流的运行序号`，由 Flutter 加上架构偏移。同一次作业重跑保留序号，新发布序号递增。请勿重置该工作流计数器。Windows 保留 `pubspec.yaml` 中的构建号。
+- Android 和 Windows 分别构建并测试。两端插件内容一致，安卓签名、版本和附件校验都通过后，上传到草稿。复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。
+- 在 Actions 的 Release 页面选择 Run workflow 默认为普通演练。需要验证固定签名时，只能在 `main` 分支上留空 `preview_tag` 并勾选 `verify_signing`。检查 `CineIsle-Release` 产物即可。两类手动运行都不创建标签或 Release。
 
-### 固定 Android 签名（可选）
+### 固定 Android 签名
 
-希望后续 APK 能覆盖安装时，可在仓库的 Settings → Secrets and variables → Actions 设置下列 Repository secrets。仅标签触发的发布作业使用这些值，手动演练不读取密钥。
+签名步骤从当前仓库的 Actions Secrets 读取下列配置。缺失配置、证书不匹配、轮换记录异常或签名失败时，正式发布立即停止。普通构建、拉取请求和未勾选签名的演练不调用此步骤。
 
-| Secret | 内容 |
+| Secret | 用途 |
 | --- | --- |
-| `CINEISLE_ANDROID_KEYSTORE_BASE64` | 项目专用 keystore 的 Base64 内容 |
-| `CINEISLE_ANDROID_KEY_ALIAS` | 签名密钥别名 |
-| `CINEISLE_ANDROID_STORE_PASSWORD` | keystore 密码 |
-| `CINEISLE_ANDROID_KEY_PASSWORD` | 密钥密码。与 keystore 密码相同时可省略 |
+| `CINEISLE_ANDROID_KEYSTORE_BASE64` | 项目专用 PKCS#12 签名库 |
+| `CINEISLE_ANDROID_KEY_ALIAS` | 专用密钥别名 |
+| `CINEISLE_ANDROID_STORE_PASSWORD` | 签名库密码 |
+| `CINEISLE_ANDROID_KEY_PASSWORD` | 私钥密码 |
+| `CINEISLE_ANDROID_LINEAGE_BASE64` | Android 官方轮换证明，只包含公钥证书及证明信息 |
 
-没有配置时保留开发签名。部分配置、签名或验签失败时停止发布。首次改用新密钥时，既有安装仍可能无法覆盖更新。请妥善保管原始密钥、限制发布标签的创建权限，勿提交 keystore、Base64 内容或密码。参考 [Android 签名说明](https://developer.android.com/studio/publish/app-signing) 和 [GitHub Secrets 指南](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)。
+[签名脚本](scripts/sign_android.py) 固定校验当前证书、旧证书及轮换证明的 SHA-256。Android 9 以上的普通包使用 v3 签名，Android 7/8 的兼容包使用新密钥提供 v2 签名。旧调试私钥只在本地生成轮换证明时使用，CI 不需要旧私钥。请保留离线备份，限制发布标签创建权限。不要把签名库或密码提交到 Git。参考 [Android apksigner](https://developer.android.com/tools/apksigner)、[应用签名](https://developer.android.com/studio/publish/app-signing) 和 [GitHub Secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)。
 
 ## 开发
 

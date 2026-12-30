@@ -8,9 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       preview_tag:
-        description: 'Build and verify only. Leave empty for the version in pubspec.yaml.'
+        description: 'Preview only. Leave empty to use the current app version.'
         type: string
         required: false
+      verify_signing:
+        description: 'Sign a test bundle on main with the current version. Do not publish.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,9 +39,14 @@ jobs:
       - name: Validate tag or preview version
         id: version
         env:
+          VERIFY_SIGNING: ${{ inputs.verify_signing }}
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.preview_tag }}
         run: |
           set -euo pipefail
+          if [[ "$VERIFY_SIGNING" == "true" && ("$GITHUB_REF" != "refs/heads/main" || -n "$RELEASE_TAG") ]]; then
+            echo 'Signed checks require main and an empty preview tag.' >&2
+            exit 1
+          fi
           python3 scripts/release.py plan
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Test release safeguards
@@ -70,15 +79,23 @@ jobs:
           name: CineIsle-Windows-and-plugins
           path: artifacts/CineIsle-Windows-and-plugins
       - run: python3 scripts/release.py stage
-      - name: Apply optional Android release signing
+      - name: Apply and verify fixed Android signatures
         id: sign
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: >-
+          (github.event_name == 'push' && github.ref_type == 'tag') ||
+          (github.event_name == 'workflow_dispatch' && inputs.verify_signing &&
+           github.ref == 'refs/heads/main' && inputs.preview_tag == '')
         env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          CINEISLE_ANDROID_LINEAGE_BASE64: ${{ secrets.CINEISLE_ANDROID_LINEAGE_BASE64 }}
           CINEISLE_ANDROID_KEYSTORE_BASE64: ${{ secrets.CINEISLE_ANDROID_KEYSTORE_BASE64 }}
           CINEISLE_ANDROID_KEY_ALIAS: ${{ secrets.CINEISLE_ANDROID_KEY_ALIAS }}
           CINEISLE_ANDROID_STORE_PASSWORD: ${{ secrets.CINEISLE_ANDROID_STORE_PASSWORD }}
           CINEISLE_ANDROID_KEY_PASSWORD: ${{ secrets.CINEISLE_ANDROID_KEY_PASSWORD }}
         run: python3 scripts/sign_android.py
+      - name: Never distribute a release without a verified signing result
+        if: (github.event_name == 'push' || inputs.verify_signing) && steps.sign.outputs.signed != 'true'
+        run: exit 1
       - uses: actions/upload-artifact@v7
         with:
           name: CineIsle-Release

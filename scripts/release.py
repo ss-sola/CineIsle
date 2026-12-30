@@ -15,8 +15,9 @@ WINDOWS = "CineIsle-Windows-and-plugins"
 PLAYER = "CineIsle-Windows-x64.zip"
 PLUGINS = "CineIsle-plugins.zip"
 CHECKSUMS = "SHA256SUMS.txt"
-APKS = {f"CineIsle-{abi}.apk": f"CineIsle-Android-{abi}.apk"
-        for abi in ("arm64-v8a", "x86_64")}
+ABIS = ("arm64-v8a", "x86_64")
+APKS = {f"CineIsle-{tier}{abi}.apk": f"CineIsle-Android-{tier}{abi}.apk"
+        for tier in ("", "7-8-") for abi in ABIS}
 FILES = (*APKS.values(), PLAYER, PLUGINS)
 VERSION = re.compile(r"^version: ([^\s+]+)(\+\d+)?[ \t]*$", re.MULTILINE)
 
@@ -137,6 +138,8 @@ def check_tag(api, tag, commit):
 
 
 def publish(tag, commit, directory, api=github, signed=False):
+    if not signed:
+        raise ValueError("A verified Android release signature is required")
     name = version(tag)
     prerelease = "-" in name
     verify(directory, FILES)
@@ -149,15 +152,15 @@ def publish(tag, commit, directory, api=github, signed=False):
     if release and (marker not in (release["body"] or "") or release["target_commitish"] != commit):
         raise ValueError("An unrelated draft already exists. Leaving it unchanged.")
     if not release:
-        signing = ("APK 使用仓库配置的签名，覆盖安装需要与原应用签名相同。"
-                   if signed else "APK 使用临时开发签名，不同构建可能无法直接覆盖安装，请先备份数据。")
         release = api("POST", "releases", {
             "tag_name": tag, "target_commitish": commit, "name": f"CineIsle {name}",
             "draft": True, "prerelease": prerelease, "generate_release_notes": True,
             "body": "### 安装与更新\n\n"
                     "- Windows x64 请完整解压 `CineIsle-Windows-x64.zip`，运行 `CineIsle/cineisle.exe`。\n"
                     "- Android 手机通常选择 `arm64-v8a`，x86_64 模拟器选择 `x86_64`。"
-                    f"{signing}\n"
+                    "Android 9 及以上请选择普通 APK，支持从官方 v0.9.2 轮换到项目固定签名。\n"
+                    "- Android 7 和 8 请下载文件名带 `7-8` 的兼容包。首次切换签名请先备份数据。\n"
+                    "- 请勿用 Actions 临时签名的测试包覆盖已安装的正式版本。\n"
                     "- 片源独立安装。在「片源 → 添加片源」中导入 `CineIsle-plugins.zip`。\n"
                     "- 用 `SHA256SUMS.txt` 校验下载文件。\n\n" + marker,
         })

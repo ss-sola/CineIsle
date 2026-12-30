@@ -105,19 +105,39 @@ jobs:
         working-directory: apps/player
         run: |
           set -euo pipefail
-          flutter build apk --release --no-pub --target=lib/main.dart --target-platform=android-arm64,android-x64 --split-per-abi
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          for abi in arm64-v8a x86_64; do
-            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
-            "$tools/apksigner" verify --verbose "$apk"
-            "$tools/zipalign" -c -P 16 4 "$apk"
+          build_pair() {
+            local rotated="$1" suffix="$2" sdk="$3"
+            local extra=()
             if [ -n "$RELEASE_TAG" ]; then
-              "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/$abi-manifest.txt"
-              grep -Fq "versionName='${RELEASE_TAG#v}'" "$RUNNER_TEMP/$abi-manifest.txt"
-              grep -Fq "native-code: '$abi'" "$RUNNER_TEMP/$abi-manifest.txt"
+              # Run numbers are monotonically increasing within the Release
+              # workflow. Start above both existing 0.9.2 ABI codes.
+              extra+=(--build-number="$((10000 + GITHUB_RUN_NUMBER))")
             fi
-            cp "$apk" "$GITHUB_WORKSPACE/out/CineIsle-$abi.apk"
-          done
+            ORG_GRADLE_PROJECT_cineisleRotatedApk="$rotated" \
+              flutter build apk --release --no-pub --target=lib/main.dart \
+              --target-platform=android-arm64,android-x64 --split-per-abi "${extra[@]}"
+            for abi in arm64-v8a x86_64; do
+              apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+              "$tools/apksigner" verify --verbose "$apk"
+              "$tools/zipalign" -c -P 16 4 "$apk"
+              report="$RUNNER_TEMP/$abi-manifest.txt"
+              "$tools/aapt" dump badging "$apk" > "$report"
+              grep -Fq "package: name='org.cineisle.player'" "$report"
+              grep -Fq "native-code: '$abi'" "$report"
+              grep -Fxq "sdkVersion:'$sdk'" "$report"
+              if [ -n "$RELEASE_TAG" ]; then
+                grep -Fq "versionName='${RELEASE_TAG#v}'" "$report"
+              fi
+              cp "$apk" "$GITHUB_WORKSPACE/out/CineIsle-${suffix}$abi.apk"
+            done
+          }
+          if [ -n "$RELEASE_TAG" ]; then
+            build_pair false '7-8-' 24
+            build_pair true '' 28
+          else
+            build_pair false '' 24
+          fi
           cp "$GITHUB_WORKSPACE/LICENSE" "$GITHUB_WORKSPACE/NOTICE" "$GITHUB_WORKSPACE/out"
           (cd "$GITHUB_WORKSPACE/out" && sha256sum *.apk CineIsle-plugins.zip LICENSE NOTICE > SHA256SUMS.txt)
           echo 'Development signing only. These packages are not Play Store releases.' >> "$GITHUB_STEP_SUMMARY"
