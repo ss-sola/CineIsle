@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:cineisle_core/cineisle_core.dart';
 import 'package:flutter/widgets.dart';
+import 'package:cineisle_downloads/cineisle_downloads.dart'
+    show OfflineHlsVault;
 
 /// Persist IDs and progress only; temporary media URLs never enter this value.
 @immutable
@@ -57,6 +59,7 @@ class PlayerRequest {
     this.probe = false,
     this.automaticLines = true,
     this.localFile,
+    this.hlsVault,
     this.startAt = Duration.zero,
     this.savedDuration = Duration.zero,
     this.preview = false,
@@ -117,6 +120,7 @@ class PlayerRequest {
   /// A diagnostic playback stays muted, tries exactly one line and never
   /// generates progress, callbacks to episode history or speed badge samples.
   final bool probe, automaticLines;
+  final OfflineHlsVault? hlsVault;
   final Future<Uri?> Function(Episode)? localFile;
   final Duration startAt;
 

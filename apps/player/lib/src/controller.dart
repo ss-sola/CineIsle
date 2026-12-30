@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'install_folders.dart';
+import 'offline_hls_vault.dart';
 
 import 'line_test_dialog.dart';
 import 'line_times.dart';
@@ -267,6 +268,7 @@ class AppController extends CineIsleController {
   }) async {
     queue = DownloadQueue(
       root: _paths.downloads,
+      hlsVault: const DeviceHlsVault(),
       legacyRoot: Directory('${directory.path}/offline'),
       resolve: _grant,
       transportFactory: downloadTransport ?? HttpsTransport.new,
@@ -1451,6 +1453,7 @@ class AppController extends CineIsleController {
       }
 
       final request = PlayerRequest(
+        hlsVault: queue.hlsVault,
         detail: d,
         lineId: l.id,
         episodeId: ep.id,
@@ -1610,6 +1613,7 @@ class AppController extends CineIsleController {
         throw const TransferFailure('DOWNLOAD_DENIED');
       return TransferGrant.playback(
         url: target.url,
+        expiresAt: target.expiresAt,
         skipAds: playbackPreferences.skipAds,
         format: target.type,
         manifest: source.manifest,
@@ -1659,6 +1663,8 @@ class AppController extends CineIsleController {
         partsDone: d.partsDone,
         workers: d.workers,
         joining: d.joining,
+        encrypted: d.encrypted,
+        offlineUntil: d.offlineUntil,
         secondsLeft: d.secondsLeft,
         totalBytes: d.total,
         quality: d.quality == 'auto' ? null : d.quality,
@@ -1718,7 +1724,13 @@ class AppController extends CineIsleController {
       case UiDownloadAction.play:
         final v = download.video;
         final d = await localDetail(v);
-        if (d == null) throw const SourceException('NOT_FOUND');
+        if (d == null) {
+          final code = queue.items
+              .where((j) => j.id == id)
+              .firstOrNull
+              ?.failure;
+          throw SourceException(code ?? 'NOT_FOUND');
+        }
         if (!context.mounted) return;
         await _play(context, v, detail: d, offline: true);
     }

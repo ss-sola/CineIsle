@@ -25,6 +25,17 @@ bool _validFragment(List<int> b, _Part part) {
   return false;
 }
 
+bool _looksLikeErrorPage(List<int> bytes) {
+  final start = ascii
+      .decode(bytes.take(96).toList(), allowInvalid: true)
+      .trimLeft()
+      .toLowerCase();
+  return start.startsWith('<html') ||
+      start.startsWith('<!doctype') ||
+      start.startsWith('<?xml') ||
+      start.startsWith('#extm3u');
+}
+
 Future<void> _checkFolder(Directory folder) async {
   for (final path in [folder.parent.path, folder.path]) {
     if (await FileSystemEntity.type(path, followLinks: false) !=
@@ -72,6 +83,9 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
         ? (range == null || range.from != 0 || range.to != range.total - 1)
         : reply.range != null) {
       throw const TransferFailure('INVALID_RESPONSE');
+    }
+    if (part.cipher != null && reply.forbidsStorage) {
+      throw const TransferFailure('OFFLINE_KEY_NOT_CACHEABLE');
     }
     if (reply.length > 134217728) throw const TransferFailure('TOO_LARGE');
     if (const {
@@ -121,8 +135,16 @@ Future<_PartResult> _writePart(SegmentTransport transport, TransferGrant grant,
         reply.length >= 0 && size != reply.length ||
         range != null && size != range.to - range.from + 1)
       throw const TransferFailure('INCOMPLETE');
-    if (!_validFragment(prefix.takeBytes(), part))
+    final first = prefix.takeBytes();
+    if (part.cipher != null) {
+      // The trusted HLS backend handles decryption at playback. The worker
+      // writes only ciphertext and must not classify it as clear MPEG-TS.
+      if (size % 16 != 0 || _looksLikeErrorPage(first)) {
+        throw const TransferFailure('INVALID_FRAGMENT');
+      }
+    } else if (!_validFragment(first, part)) {
       throw const TransferFailure('INVALID_FRAGMENT');
+    }
     await out.flush();
     await out.close();
     out = null;

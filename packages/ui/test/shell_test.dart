@@ -1623,6 +1623,32 @@ void main() {
     },
   );
   testWidgets(
+    'AES offline items show device scope and the actual grant deadline',
+    (t) async {
+      await _boot(
+        t,
+        host: _Host()
+          ..downloads = [
+            UiDownload(
+              id: 'offline_aes',
+              video: _v,
+              state: UiDownloadState.completed,
+              bytes: 8192,
+              totalBytes: 8192,
+              encrypted: true,
+              offlineUntil: DateTime(2099, 3, 12, 18, 5),
+            ),
+          ],
+        size: const Size(320, 568),
+      );
+      await _press(t, _nav('downloads'));
+      await _press(t, find.text('已完成 1'));
+      expect(find.textContaining('加密离线 · 仅限本机'), findsOneWidget);
+      expect(find.textContaining('有效至 2099-03-12 18:05'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'finished items can open locally even after source was disabled',
     (t) async {
       final c = await _boot(

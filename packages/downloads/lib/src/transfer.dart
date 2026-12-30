@@ -12,12 +12,14 @@ class TransferGrant {
   final bool builtIn, skipAds;
   final String format;
   final SourceManifest? manifest;
+  final DateTime? expiresAt;
   final Set<String> segmentOrigins;
 
   /// A user-selected episode resolved by the player. No file URL, request
   /// header or destination path is supplied by the plugin.
   TransferGrant.playback({
     this.skipAds = true,
+    this.expiresAt,
     required this.url,
     required this.format,
     required SourceManifest manifest,
@@ -50,6 +52,7 @@ class TransferGrant {
     required this.itemAllowsDownload,
     required this.format,
   })  : manifest = null,
+        expiresAt = null,
         skipAds = false,
         segmentOrigins = const {};
   void validate() {
@@ -76,6 +79,12 @@ class TransferResponse {
   final int length;
   final String? etag, range, mimeType;
   final Uri? effective;
+  final String? cacheControl, expires, date, age;
+  bool get forbidsStorage =>
+      cacheControl
+          ?.split(',')
+          .any((s) => s.split('=').first.trim().toLowerCase() == 'no-store') ??
+      false;
   final Stream<List<int>> stream;
   const TransferResponse(
     this.status,
@@ -85,6 +94,10 @@ class TransferResponse {
     this.range,
     this.mimeType,
     this.effective,
+    this.cacheControl,
+    this.expires,
+    this.date,
+    this.age,
   });
 }
 
@@ -155,6 +168,11 @@ class HttpsTransport implements SegmentTransport {
     }
     return TransferResponse(status, response.contentLength, response,
         effective: effective,
+        cacheControl:
+            response.headers[HttpHeaders.cacheControlHeader]?.join(','),
+        expires: response.headers[HttpHeaders.expiresHeader]?.first,
+        date: response.headers[HttpHeaders.dateHeader]?.first,
+        age: response.headers['age']?.first,
         mimeType: mime,
         range: response.headers.value(HttpHeaders.contentRangeHeader),
         etag: response.headers.value(HttpHeaders.etagHeader));

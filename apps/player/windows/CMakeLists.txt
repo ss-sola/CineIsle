@@ -59,6 +59,17 @@ include(flutter/generated_plugins.cmake)
 include(webview_lifetime.cmake)
 include(connectivity_lifetime.cmake)
 
+# The secure-storage plugin's legacy credential migration code only uses two
+# ATL string conversions. The normal storage path is Windows DPAPI via FFI.
+if(TARGET flutter_secure_storage_windows_plugin)
+  include(CheckIncludeFileCXX)
+  check_include_file_cxx("atlstr.h" CINEISLE_HAS_ATL)
+  if(NOT CINEISLE_HAS_ATL)
+    target_include_directories(flutter_secure_storage_windows_plugin PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/storage_compat")
+  endif()
+endif()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

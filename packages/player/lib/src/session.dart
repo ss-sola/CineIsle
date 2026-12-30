@@ -906,7 +906,7 @@ final class PlaybackSession extends ChangeNotifier {
       if (request.preview) {
         location = Uri(scheme: 'preview', path: 'demo');
       } else if (local != null) {
-        offline = await LocalVod.open(local);
+        offline = await LocalVod.open(local, vault: request.hlsVault);
         if (guard.aborted) {
           await offline?.close();
           guard.check();

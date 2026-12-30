@@ -1,12 +1,19 @@
 part of 'media_gateway.dart';
 
-typedef _Slice = ({int start, int size, int micros, int flags});
+typedef _LocalCipher = ({int slot, String iv});
+typedef _Slice = ({
+  int start,
+  int size,
+  int micros,
+  int flags,
+  _LocalCipher? cipher,
+});
 
-/// The offline index contains only validated byte counts and timestamps.
-/// It has no path or host fields. All requests can access only byte ranges
-/// inside the one file selected by the download manager.
+/// The offline index contains no URLs or key material. The native HLS backend
+/// reads protected segments and non-cacheable session keys via one random,
+/// loopback-only address, bound to the selected file and its verified index.
 final class LocalVod {
-  LocalVod._(this._file, this._server, this._slices) {
+  LocalVod._(this._file, this._server, this._slices, this._keys) {
     _base = Uri.http(
       '127.0.0.1:${_server.port}',
       '/${MediaGateway._randomToken()}/',
@@ -17,12 +24,14 @@ final class LocalVod {
   final File _file;
   final HttpServer _server;
   final List<_Slice> _slices;
+  final OfflineHlsKeys? _keys;
+  final _routes = <String, int>{};
   late final Uri _base;
   final _lists = <String, List<int>>{};
   final _files = <String, _Slice>{};
   Uri get entry => _base.resolve('0.m3u8');
 
-  static Future<LocalVod?> open(Uri local) async {
+  static Future<LocalVod?> open(Uri local, {OfflineHlsVault? vault}) async {
     if (!local.isScheme('file') ||
         local.host.isNotEmpty ||
         local.hasQuery ||
@@ -30,12 +39,16 @@ final class LocalVod {
         !local.path.startsWith('/'))
       _denied();
     final file = File.fromUri(local);
-    if (!RegExp(r'^[a-f0-9]{64}\.(mp4|ts|media)$')
+    final protected = file.path.endsWith('.hlsenc');
+    if (!RegExp(r'^[a-f0-9]{64}\.(mp4|ts|media|hlsenc)$')
         .hasMatch(file.uri.pathSegments.last))
       return null;
     final map = File('${file.path}.ci-index');
     final type = await FileSystemEntity.type(map.path, followLinks: false);
-    if (type == FileSystemEntityType.notFound) return null;
+    if (type == FileSystemEntityType.notFound) {
+      if (protected) _invalid();
+      return null;
+    }
     if (type != FileSystemEntityType.file ||
         await map.length() > 2097152 ||
         await FileSystemEntity.type(file.path, followLinks: false) !=
@@ -45,15 +58,19 @@ final class LocalVod {
       _denied();
     final size = await file.length();
     final Object? raw;
+    final bytes = await map.readAsBytes();
     try {
-      raw = jsonDecode(await map.readAsString());
+      raw = jsonDecode(utf8.decode(bytes));
     } on FormatException {
       _invalid();
     }
     if (raw is! Map ||
-        raw['version'] != 1 ||
+        raw['version'] != (protected ? 2 : 1) ||
         raw['size'] != size ||
-        raw.length != 4 ||
+        raw.length != (protected ? 5 : 4) ||
+        (protected &&
+            (raw['plan'] is! String ||
+                !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['plan'] as String))) ||
         raw['sha256'] is! String ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['sha256'] as String))
       _invalid();
@@ -61,10 +78,26 @@ final class LocalVod {
     if (layout is! List || layout.isEmpty || layout.length > 20000) _invalid();
     final slices = <_Slice>[];
     int offset = 0;
+    final slots = <int>{};
     bool video = false, audio = false, needMedia = false;
     for (final row in layout) {
-      if (row is! List || row.length != 3 || !row.every((v) => v is int))
+      if (row is! List ||
+          row.length != 3 && (!protected || row.length != 5) ||
+          !row.take(3).every((v) => v is int))
         _invalid();
+      _LocalCipher? cipher;
+      if (row.length == 5) {
+        final slot = row[3], iv = row[4];
+        if (slot is! int ||
+            slot < 0 ||
+            slot >= OfflineHlsKeys.maxKeys ||
+            iv is! String ||
+            !RegExp(r'^[0-9a-f]{32}$').hasMatch(iv) ||
+            (row[0] as int) % 16 != 0)
+          _invalid();
+        slots.add(slot);
+        cipher = (slot: slot, iv: iv);
+      }
       final n = row[0] as int, us = row[1] as int, flags = row[2] as int;
       if (n <= 0 ||
           n > 134217728 ||
@@ -81,15 +114,40 @@ final class LocalVod {
       audio = trackAudio;
       if (!audio && us > 0) video = true;
       needMedia = us == 0;
-      slices.add((start: offset, size: n, micros: us, flags: flags));
+      slices.add((
+        start: offset,
+        size: n,
+        micros: us,
+        flags: flags,
+        cipher: cipher,
+      ));
       offset += n;
     }
     if (offset != size || !video || needMedia) _invalid();
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    OfflineHlsKeys? keys;
+    if (protected) {
+      if (slots.isEmpty) _invalid();
+      try {
+        keys = await OfflineHlsKeys.load(
+          vault,
+          file.uri.pathSegments.last.split('.').first,
+          OfflineHlsKeys.indexDigest(bytes),
+        );
+      } on TransferFailure catch (e) {
+        throw SourceException(e.code);
+      }
+      if (slots.length != keys.length || slots.any((i) => i >= keys!.length)) {
+        keys.close();
+        _invalid();
+      }
+    }
+    HttpServer? server;
     try {
-      return LocalVod._(file, server, slices);
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      return LocalVod._(file, server, slices, keys);
     } catch (_) {
-      await server.close(force: true);
+      keys?.close();
+      await server?.close(force: true);
       rethrow;
     }
   }
@@ -110,6 +168,7 @@ final class LocalVod {
           StringBuffer('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n')
             ..writeln('#EXT-X-TARGETDURATION:${(longest / 1000000).ceil()}')
             ..writeln('#EXT-X-MEDIA-SEQUENCE:0');
+      _LocalCipher? current;
       for (final part in track) {
         final suffix = part.micros == 0
             ? 'mp4'
@@ -121,6 +180,20 @@ final class LocalVod {
         final target = _base.resolve('${_files.length + 3}.$suffix');
         _files[target.path] = part;
         if (part.flags & 2 != 0) out.writeln('#EXT-X-DISCONTINUITY');
+        final cipher = part.cipher;
+        if (cipher != current) {
+          if (cipher == null) {
+            out.writeln('#EXT-X-KEY:METHOD=NONE');
+          } else {
+            // Media3 accepts only numeric resource names inside the session.
+            final ref = _base.resolve('${cipher.slot}.key');
+            _routes[ref.path] = cipher.slot;
+            out.writeln(
+              '#EXT-X-KEY:METHOD=AES-128,URI="$ref",IV=0x${cipher.iv}',
+            );
+          }
+          current = cipher;
+        }
         if (part.micros == 0) {
           out.writeln('#EXT-X-MAP:URI="$target"');
         } else {
@@ -155,6 +228,25 @@ final class LocalVod {
         return;
       }
       out.headers.set('cache-control', 'no-store');
+      final keys = _keys;
+      if (keys != null && !keys.usable) {
+        keys.close();
+        out.statusCode = 410;
+        return;
+      }
+      final slot = _routes[path];
+      if (slot != null && keys != null) {
+        if (req.headers.value('sec-fetch-site') != null ||
+            req.headers.value('referer') != null) {
+          out.statusCode = 404;
+          return;
+        }
+        out.headers.set('content-type', 'application/octet-stream');
+        out.headers.set('x-content-type-options', 'nosniff');
+        out.contentLength = 16;
+        if (req.method == 'GET') out.add(keys.at(slot));
+        return;
+      }
       final list = _lists[path];
       if (list != null) {
         out.headers.set('content-type', 'application/vnd.apple.mpegurl');
@@ -217,6 +309,7 @@ final class LocalVod {
   }
 
   Future<void> close() async {
+    _keys?.close();
     await _server.close(force: true);
   }
 }

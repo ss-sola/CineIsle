@@ -281,6 +281,8 @@ class UiDownload {
     this.partsDone = 0,
     this.workers = 0,
     this.joining = false,
+    this.encrypted = false,
+    this.offlineUntil,
     this.secondsLeft,
     this.totalBytes,
     this.quality,
@@ -291,7 +293,8 @@ class UiDownload {
   final UiDownloadState state;
   final int bytes, bytesPerSecond;
   final int partCount, partsDone, workers;
-  final bool joining;
+  final bool joining, encrypted;
+  final DateTime? offlineUntil;
   final int? totalBytes, secondsLeft;
   final String? quality;
   final String? errorCode;

@@ -74,8 +74,70 @@ Future<List<_SavedPart?>> _recoverParts(Directory folder, _SegmentPlan plan,
 extension _SegmentedJob on DownloadQueue {
   Future<void> _segmented(DownloadItem job, int generation, TransferGrant grant,
       SegmentTransport client) async {
-    final planner = _Planner(client, grant, resuming: job._parts > 0);
+    final planner = _Planner(client, grant,
+        resuming: job._parts > 0, hasVault: hlsVault != null);
+    try {
+      await _transferPlan(job, generation, grant, client, planner);
+    } finally {
+      planner.close();
+    }
+  }
+
+  // Revalidate the original ciphertext before renewing a time-limited grant.
+  // A changed key, IV, section or playlist requires a different plan.
+  Future<bool> _renew(
+      DownloadItem job, int generation, _SegmentPlan plan) async {
+    final keys = plan.keys;
+    final indexHash = job._mapHash;
+    if (keys == null ||
+        indexHash == null ||
+        job._extension != 'hlsenc' ||
+        job._digest == null ||
+        job._done != plan.parts.length) return false;
+    final file = _path(job, false);
+    final index = File('${file.path}.ci-index');
+    if (!await DownloadQueue._regular(file) ||
+        !await DownloadQueue._regular(index) ||
+        await index.length() > 2097152 ||
+        await file.length() != job.total) return false;
+    final bytes = await index.readAsBytes();
+    if (OfflineHlsKeys.indexDigest(bytes) != indexHash) return false;
+    final raw = jsonDecode(utf8.decode(bytes));
+    if (raw is! Map ||
+        raw['version'] != 2 ||
+        raw['plan'] != plan.identity ||
+        raw['sha256'] != job.digest) return false;
+    String? digest;
+    final check = sha256
+        .startChunkedConversion(_DigestSink((d) => digest = d.toString()));
+    try {
+      await for (final block in file.openRead()) {
+        if (!_valid(job, generation)) return true;
+        check.add(block);
+      }
+    } finally {
+      check.close();
+    }
+    if (digest != job.digest) return false;
+    if (!_valid(job, generation)) return true;
+    await keys.persist(hlsVault!, job.id, indexHash);
+    if (_valid(job, generation)) {
+      job
+        .._offlineUntil = keys.validUntil.millisecondsSinceEpoch
+        .._failure = null
+        .._state = DownloadState.completed;
+    }
+    return true;
+  }
+
+  Future<void> _transferPlan(DownloadItem job, int generation,
+      TransferGrant grant, SegmentTransport client, _Planner planner) async {
     final (plan, whole) = await _wait(planner.build());
+    if (!_valid(job, generation)) {
+      if (whole != null) await _drop(whole);
+      return;
+    }
+    if (plan != null && await _renew(job, generation, plan)) return;
     if (!_valid(job, generation)) {
       if (whole != null) await _drop(whole);
       return;
@@ -97,6 +159,7 @@ extension _SegmentedJob on DownloadQueue {
     final concurrency = min(4, todo.length);
     job
       .._extension = plan.extension
+      .._offlineUntil = plan.keys?.validUntil.millisecondsSinceEpoch
       .._mapHash = null
       .._validator = null
       .._done = saved.length - todo.length
@@ -216,7 +279,7 @@ extension _SegmentedJob on DownloadQueue {
     final file = _path(job, true);
     await DownloadQueue._regular(file, writing: true);
     final handle = await file.open(mode: FileMode.write);
-    final layout = <List<int>>[];
+    final layout = <List<Object>>[];
     String? hash;
     final digest =
         sha256.startChunkedConversion(_DigestSink((d) => hash = d.toString()));
@@ -245,8 +308,15 @@ extension _SegmentedJob on DownloadQueue {
         if (chunkHash != part.hash || length != part.length)
           throw const TransferFailure('FILE_DAMAGED');
         size += length;
-        if (plan.indexed)
-          layout.add([length, plan.parts[i].durationUs, plan.parts[i].flags]);
+        if (plan.indexed) {
+          final spec = plan.parts[i];
+          layout.add([
+            length,
+            spec.durationUs,
+            spec.flags,
+            if (spec.cipher case final cipher?) ...[cipher.slot, cipher.iv]
+          ]);
+        }
       }
       digest.close();
       await handle.flush();
@@ -266,9 +336,22 @@ extension _SegmentedJob on DownloadQueue {
     final map = File('${target.path}.ci-index');
     final previous = await DownloadQueue._regular(map, writing: true);
     if (plan.indexed) {
-      final bytes = utf8.encode(jsonEncode(
-          {'version': 1, 'size': size, 'sha256': hash, 'layout': layout}));
-      job._mapHash = sha256.convert(bytes).toString();
+      final keys = plan.keys;
+      final bytes = utf8.encode(jsonEncode({
+        'version': keys == null ? 1 : 2,
+        'size': size,
+        'sha256': hash,
+        'layout': layout,
+        if (keys != null) 'plan': plan.identity,
+      }));
+      if (bytes.length > 2097152) throw const TransferFailure('TOO_LARGE');
+      final mapHash = OfflineHlsKeys.indexDigest(bytes);
+      if (keys != null) {
+        if (!_valid(job, version)) return;
+        await keys.persist(hlsVault!, job.id, mapHash);
+        if (!_valid(job, version)) return;
+      }
+      job._mapHash = mapHash;
       await map.writeAsBytes(bytes, flush: true);
     } else if (previous) {
       await map.delete();

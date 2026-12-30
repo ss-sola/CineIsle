@@ -340,6 +340,7 @@ class CineStore extends GeneratedDatabase {
       'verifiedModified',
       'container',
       'indexDigest',
+      'offlineUntil',
       'partCount',
       'partsDone',
     };

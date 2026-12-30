@@ -1238,6 +1238,10 @@ String _failure(String code) => switch (code) {
   'DNS_FILTERED' => '虚拟地址受限，请检查片源页的本机代理',
   'POLICY_DENIED' => '无法安全访问该媒体地址，请更换线路',
   'UNSUPPORTED_MEDIA' => '不支持的媒体格式',
+  'OFFLINE_KEY_STORAGE' => '请解锁设备后重试',
+  'OFFLINE_KEY_EXPIRED' ||
+  'OFFLINE_KEY_MISSING' ||
+  'OFFLINE_KEY_INVALID' => '离线授权不可用，请联网后在下载页重试',
   'NOT_FOUND' => '剧集或离线文件不可用',
   'TIMEOUT' => '连接超时',
   'NO_MEDIA' => '未取得视频',

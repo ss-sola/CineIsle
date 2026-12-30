@@ -10,10 +10,12 @@ import 'package:cineisle_core/cineisle_core.dart';
 import 'package:crypto/crypto.dart';
 
 import 'public_http.dart';
+import 'offline_hls.dart';
 import 'transfer.dart';
 import 'static_dash.dart';
 
 part 'segment_plan.dart';
+part 'hls_encryption.dart';
 part 'part_worker.dart';
 part 'segmented.dart';
 
@@ -55,6 +57,11 @@ class DownloadItem {
   int _parts = 0, _done = 0, _workers = 0;
   bool _joining = false;
   String _extension = 'mp4';
+  bool get encrypted => _extension == 'hlsenc';
+  int? _offlineUntil;
+  DateTime? get offlineUntil => !encrypted || _offlineUntil == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(_offlineUntil!);
   String? _mapHash;
   int get partCount => _parts;
   int get partsDone => _done;
@@ -99,6 +106,7 @@ class DownloadItem {
           'container': _extension
         },
         if (_mapHash != null) 'indexDigest': _mapHash,
+        if (encrypted && _offlineUntil != null) 'offlineUntil': _offlineUntil,
       };
   factory DownloadItem.fromJson(Map<String, dynamic> json) {
     final item = DownloadItem(
@@ -119,11 +127,21 @@ class DownloadItem {
     item._done = json['partsDone'] as int? ?? 0;
     item._extension = json['container'] as String? ?? 'mp4';
     item._mapHash = json['indexDigest'] as String?;
+    final until = json['offlineUntil'];
+    if (until != null) {
+      if (!item.encrypted ||
+          until is! int ||
+          until <= 0 ||
+          until > 8640000000000000) {
+        throw const FormatException('Invalid offline date');
+      }
+      item._offlineUntil = until;
+    }
     if (item._parts < 0 ||
         item._parts > _limitParts ||
         item._done < 0 ||
         item._done > item._parts ||
-        !const {'ts', 'mp4', 'media'}.contains(item._extension) ||
+        !const {'ts', 'mp4', 'media', 'hlsenc'}.contains(item._extension) ||
         item._mapHash != null && !_shaText.hasMatch(item._mapHash!))
       throw const FormatException('Invalid part checkpoint');
     item._validator = json['validator'] as String?;
@@ -157,6 +175,7 @@ class DownloadQueue {
   DownloadQueue({
     required this.root,
     this.legacyRoot,
+    this.hlsVault,
     required this.resolve,
     required this.save,
     required this.delete,
@@ -167,6 +186,7 @@ class DownloadQueue {
   });
   final Directory root;
   final Directory? legacyRoot;
+  final OfflineHlsVault? hlsVault;
   final _legacyCompleted = <String>{};
   final GrantResolver resolve;
   final SaveCheckpoint save;
@@ -366,10 +386,24 @@ class DownloadQueue {
     }
   }
 
+  Future<void> _forgetEncrypted(DownloadItem j) async {
+    final file = File('${root.path}/${j.id}.hlsenc');
+    final index = File('${file.path}.ci-index');
+    if (!j.encrypted && !await _regular(file) && !await _regular(index)) return;
+    try {
+      await hlsVault?.remove(j.id);
+    } catch (_) {
+      throw const TransferFailure('OFFLINE_KEY_STORAGE');
+    }
+    if (await _regular(file)) await file.delete();
+    if (await _regular(index)) await index.delete();
+  }
+
   Future<void> remove(String id) async {
     final j = _jobs[id];
     if (j == null) return;
     await pause(id);
+    await _forgetEncrypted(j);
     for (final partial in [true, false]) {
       final f = _path(j, partial);
       if (await _regular(f)) await f.delete();
@@ -426,6 +460,13 @@ class DownloadQueue {
           throw const TransferFailure('FILE_DAMAGED');
         }
       }
+      if (j._extension == 'hlsenc') {
+        if (j._mapHash == null) throw const TransferFailure('FILE_DAMAGED');
+        final keys = await OfflineHlsKeys.load(hlsVault, j.id, j._mapHash!);
+        j._offlineUntil = keys.validUntil.millisecondsSinceEpoch;
+        keys.close();
+        if (j._failure == 'OFFLINE_KEY_STORAGE') j._failure = null;
+      }
       final meta = await file.stat();
       final modified = meta.modified.microsecondsSinceEpoch;
       final changed = modified != j._verifiedModified;
@@ -443,6 +484,13 @@ class DownloadQueue {
       }
     } on Object catch (e) {
       if (e is! FileSystemException && e is! TransferFailure) rethrow;
+      // A locked keychain must not require a network renewal. A later play
+      // can open the same completed item once the device is unlocked.
+      if (e is TransferFailure && e.code == 'OFFLINE_KEY_STORAGE') {
+        j._failure = e.code;
+        _notify();
+        return null;
+      }
       j._state = DownloadState.failed;
       j._failure = e is TransferFailure ? e.code : 'FILE_IO';
       await _checkpoint(j);
@@ -570,6 +618,17 @@ class DownloadQueue {
             client.cancel();
             _transport = null;
           }
+          if (j.state == DownloadState.completed && !j.encrypted) {
+            // A signed URL may refresh to a clear rendition. Reclaim the old
+            // encrypted file only after its replacement has completed.
+            try {
+              await _forgetEncrypted(j);
+            } on TransferFailure {
+              // A temporarily locked vault can be cleaned on explicit removal.
+            } on FileSystemException {
+              // Keep the successfully published file available.
+            }
+          }
           return;
         } on TransferFailure catch (e) {
           if (attempt == 1) rethrow;
@@ -577,7 +636,8 @@ class DownloadQueue {
             singleStream = true;
             continue;
           }
-          if (!['EXPIRED', 'STALE_RANGE'].contains(e.code)) rethrow;
+          if (!['EXPIRED', 'STALE_RANGE', 'OFFLINE_KEY_EXPIRED']
+              .contains(e.code)) rethrow;
           if (e.code == 'STALE_RANGE') {
             j._validator = null;
             j._total = null;

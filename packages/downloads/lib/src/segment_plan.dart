@@ -12,6 +12,7 @@ final class _Part {
       this.to,
       this.total,
       this.durationUs = 0,
+      this.cipher,
       this.init = false,
       this.discontinuity = false,
       this.audio = false,
@@ -19,6 +20,7 @@ final class _Part {
   final Uri url;
   final int? from, to, total;
   final int durationUs;
+  final _Cipher? cipher;
   final bool init, discontinuity, audio;
   final String? validator;
   int get flags => (init ? 1 : 0) | (discontinuity ? 2 : 0) | (audio ? 4 : 0);
@@ -31,7 +33,7 @@ typedef _RelatedPlan = ({String identity, Map<int, int> index});
 
 final class _SegmentPlan {
   _SegmentPlan(this.parts, this.extension,
-      {this.total, this.prefix, this.tag, this.related}) {
+      {this.total, this.prefix, this.tag, this.related, this.keys}) {
     if (parts.isEmpty || parts.length > _limitParts) _invalidIndex();
     // URLs, signed parameters and validators never enter a checkpoint.
     // Rotating signatures do not invalidate an otherwise identical VOD.
@@ -39,15 +41,30 @@ final class _SegmentPlan {
         .startChunkedConversion(_DigestSink((d) => identity = d.toString()));
     digest.add(
         utf8.encode(jsonEncode([extension, total, prefix, tag, parts.length])));
+    final material = keys;
+    if (material != null) {
+      digest.add(utf8.encode("HLS-AES-128/${material.length}"));
+      for (var i = 0; i < material.length; i++) {
+        digest.add(sha256.convert(material.at(i)).bytes);
+      }
+    }
     for (final p in parts) {
-      digest.add(utf8.encode(jsonEncode(
-          [p.url.origin, p.url.path, p.from, p.to, p.flags, p.durationUs])));
+      digest.add(utf8.encode(jsonEncode([
+        p.url.origin,
+        p.url.path,
+        p.from,
+        p.to,
+        p.flags,
+        p.durationUs,
+        if (p.cipher case final cipher?) ...[cipher.slot, cipher.iv]
+      ])));
     }
     digest.close();
   }
   late final String identity;
   final List<_Part> parts;
   final _RelatedPlan? related;
+  final OfflineHlsKeys? keys;
   final String extension;
   final int? total;
   final String? prefix, tag;
@@ -106,7 +123,17 @@ bool _isMp4Header(List<int> b) =>
         .contains(String.fromCharCodes(b.sublist(4, 8)));
 
 final class _Planner {
-  _Planner(this.client, this.grant, {this.resuming = false});
+  _Planner(this.client, this.grant,
+      {this.resuming = false, this.hasVault = false});
+  final bool hasVault;
+  final _keySlots = <Uri, int>{};
+  bool _noCache = false, _closed = false;
+  OfflineHlsKeys? _keys;
+  void close() {
+    _closed = true;
+    _keys?.close();
+  }
+
   final bool resuming;
   _RelatedPlan? _related;
   final SegmentTransport client;
@@ -119,6 +146,7 @@ final class _Planner {
   Future<TransferResponse> _get(Uri uri, {int? start, int? end}) async {
     for (int attempt = 0;; attempt++) {
       try {
+        if (_closed) throw const TransferFailure('CANCELLED');
         grant.check(uri);
         final reply = await client
             .fetch(grant, uri, start: start, end: end)
@@ -178,18 +206,26 @@ final class _Planner {
     await _list(grant.url, result, false, 0);
     if (result.isEmpty || !result.any((s) => !s.audio && !s.init))
       _invalidIndex();
+    _keys = await _loadKeys();
+    if (_closed) {
+      _keys?.close();
+      throw const TransferFailure('CANCELLED');
+    }
     final split = result.any((s) => s.audio);
     final mp4 = result.any((s) => s.init);
     final known = result.every((p) => p.expected != null);
     return (
       _SegmentPlan(
           result,
-          split
-              ? 'media'
-              : mp4
-                  ? 'mp4'
-                  : 'ts',
+          _keys != null
+              ? 'hlsenc'
+              : split
+                  ? 'media'
+                  : mp4
+                      ? 'mp4'
+                      : 'ts',
           related: _related,
+          keys: _keys,
           total: known ? result.fold<int>(0, (n, p) => n + p.expected!) : null),
       null
     );
@@ -222,6 +258,7 @@ final class _Planner {
         await _drop(response);
         _invalidIndex();
       }
+      _noCache |= response.forbidsStorage;
       base = response.effective ?? url;
       grant.check(base);
       final data = await _bounded(response, 2097152);
@@ -271,14 +308,28 @@ final class _Planner {
       return resolved;
     }
 
+    if (lines.contains('#EXT-X-ALLOW-CACHE:NO')) _noCache = true;
     final variants = <({int rate, Uri uri, String? audio})>[];
+    final tags = <String, _KeyTag?>{};
+    BigInt sequence = BigInt.zero;
+    bool sawSequence = false, sawMedia = false;
     final sound = <String, Uri>{};
     String? variant;
     for (final line in lines) {
       if (line.startsWith('#EXT-X-KEY:') ||
           line.startsWith('#EXT-X-SESSION-KEY:')) {
-        if (_attribute(line, 'METHOD') != 'NONE')
-          throw const TransferFailure('PROTECTED_MEDIA');
+        final tag = _parseEncryption(line, (raw) => resolve(raw));
+        if (line.startsWith('#EXT-X-KEY:')) tags[line] = tag;
+      } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        final value = line.substring('#EXT-X-MEDIA-SEQUENCE:'.length).trim();
+        if (sawSequence ||
+            sawMedia ||
+            !RegExp(r'^[0-9]{1,20}$').hasMatch(value)) _invalidIndex();
+        sequence = BigInt.parse(value);
+        if (sequence.bitLength > 64) _invalidIndex();
+        sawSequence = true;
+      } else if (line.startsWith('#EXTINF:')) {
+        sawMedia = true;
       } else if (line.startsWith('#EXT-X-MEDIA:') &&
           _attribute(line, 'TYPE') == 'AUDIO') {
         final group = _attribute(line, 'GROUP-ID'),
@@ -303,7 +354,7 @@ final class _Planner {
     }
     if (variant != null) _invalidIndex();
     if (variants.isNotEmpty) {
-      if (lines.any((line) => line.startsWith('#EXTINF:'))) _invalidIndex();
+      if (sawMedia || tags.isNotEmpty) _invalidIndex();
       final best = variants.reduce((a, b) => a.rate >= b.rate ? a : b);
       await _list(best.uri, output, audio, depth + 1);
       final other = sound[best.audio];
@@ -318,6 +369,7 @@ final class _Planner {
         e.startsWith('#EXT-X-PART:') ||
         e.startsWith('#EXT-X-PRELOAD-HINT') ||
         e.startsWith('#EXT-X-SKIP:'))) _unsupported();
+    _KeyTag? current;
     int? duration;
     String? range;
     bool split = false;
@@ -342,13 +394,20 @@ final class _Planner {
         end = start + length - 1;
       }
       if (output.length >= _limitParts) _invalidIndex();
+      final tag = current;
+      final cipher = tag == null ? null : _cipher(tag, sequence, init);
+      if (cipher != null && start != null && (end! - start + 1) % 16 != 0) {
+        throw const TransferFailure('INVALID_FRAGMENT');
+      }
       output.add(_Part(uri,
+          cipher: cipher,
           from: start,
           to: end,
           init: init,
           audio: audio,
           durationUs: init ? 0 : duration!,
           discontinuity: split));
+      if (!init) sequence += BigInt.one;
       split = false;
     }
 
@@ -358,7 +417,9 @@ final class _Planner {
         split = true;
         continue;
       }
-      if (line.startsWith('#EXT-X-MAP:')) {
+      if (tags.containsKey(line)) {
+        current = tags[line];
+      } else if (line.startsWith('#EXT-X-MAP:')) {
         final path = _attribute(line, 'URI');
         if (path == null) _invalidIndex();
         add(path, init: true, byteRange: _attribute(line, 'BYTERANGE'));
@@ -389,7 +450,8 @@ final class _Planner {
 
     // Validate the original list first, including all encryption declarations.
     // Retain the original index only for matching a pre-filter checkpoint.
-    if (grant.format != 'hls' ||
+    if (_keySlots.isNotEmpty ||
+        grant.format != 'hls' ||
         audio ||
         before != 0 ||
         _alternateTracks ||

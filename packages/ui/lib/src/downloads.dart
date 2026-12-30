@@ -607,8 +607,17 @@ class _JobState extends State<_Job> {
     };
     final enabled = _sourceOf(widget.app, v.sourceId)?.enabled == true;
     final disabled = !done && (!enabled || !widget.app.canDownload(v));
+    String licenseLabel(DateTime date) {
+      final local = date.toLocal();
+      String digits(int n) => n.toString().padLeft(2, '0');
+      if (!date.isAfter(DateTime.now())) return '授权已到期，需联网更新';
+      return '有效至 ${local.year}-${digits(local.month)}-${digits(local.day)} ${digits(local.hour)}:${digits(local.minute)}';
+    }
+
     final caption = [
       _sourceName(widget.app, v.sourceId),
+      if (job.encrypted) '加密离线 · 仅限本机',
+      if (done && job.offlineUntil != null) licenseLabel(job.offlineUntil!),
       if (job.quality?.isNotEmpty == true) job.quality,
       if (!done && job.partCount > 0) '分片 ${job.partsDone}/${job.partCount}',
       if (job.state == UiDownloadState.downloading && job.workers > 1)
@@ -657,7 +666,7 @@ class _JobState extends State<_Job> {
         if (job.state == UiDownloadState.failed && job.errorCode != null)
           Text(
             job.errorCode == 'PROTECTED_MEDIA' && job.partsDone > 0
-                ? '上次返回的清单有加密标记。已保留分片，点「重试」重新核对本集清单。'
+                ? '上次清单含受保护内容。已保留分片，点「重试」重新核对本集清单。'
                 : _message(job.errorCode!),
             style: const TextStyle(color: Color(0xffffc48b)),
           ),
