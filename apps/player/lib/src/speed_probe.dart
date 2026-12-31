@@ -6,6 +6,11 @@ import 'package:cineisle_plugin_engine/cineisle_plugin_engine.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cineisle_ui/cineisle_ui.dart' show UiVideo;
 
+import 'transport.dart' show fetchHomepage;
+
+Future<void> measureHomepage(ProbeTarget target, Future<void> cancelled) =>
+    fetchHomepage(target.provider.manifest, cancelled, builtIn: target.website);
+
 /// The caller supplies enabled plug-ins. No titles or media URLs are built in.
 class ProbeTarget {
   const ProbeTarget(
@@ -69,6 +74,7 @@ List<ProbeTarget> resultProbeTargets(
 
 enum ProbeStage {
   waiting('待测'),
+  home('访问首页'),
   search('搜索中'),
   detail('读取剧集'),
   resolve('解析地址'),
@@ -87,15 +93,55 @@ class ProbeResult {
   final ProbeTarget target;
   SourceManifest get manifest => target.provider.manifest;
   ProbeStage stage = ProbeStage.waiting;
-  int? line, searchMs, detailMs, resolveMs, frameMs;
-  String? problem, errorCode;
+  int? line, homeMs, searchMs, detailMs, resolveMs, frameMs;
+  String? homeProblem, sampleTitle, problem, errorCode;
   int exactMatches = 0;
   String? selectedVideoId;
+  Uri? _playbackPage;
+  Uri? get playbackPage => _playbackPage;
+
+  // The issuing provider must validate its own ticket again at tap time.
+  // Disposing the temporary registry would revoke that ticket.
+  ({SourceRegistry registry, SourceException ticket})? _verification;
+  bool get needsVerification => _verification != null;
+  Uri? get verificationPage {
+    final pending = _verification;
+    if (pending == null) return null;
+    final provider =
+        pending.registry.provider(manifest.id) as WebSourceProvider;
+    return provider.challengeEntry(pending.ticket);
+  }
+
+  void _clearVerification() {
+    _verification?.registry.dispose();
+    _verification = null;
+  }
+
   ({VideoDetail detail, LineChoice choice})? resolved;
   bool get success => stage == ProbeStage.done;
   bool get complete =>
       success || stage == ProbeStage.failed || stage == ProbeStage.cancelled;
   bool get slow => frameMs != null && isSlowFirstFrame(frameMs!);
+
+  /// Playback already includes resolution. Never rank an unverified frame
+  /// or a partial sample, even if the other stages succeeded.
+  double? get scoreMs {
+    if (!success || homeProblem != null) return null;
+    final home = homeMs, search = searchMs, detail = detailMs, frame = frameMs;
+    if (home == null || search == null || detail == null || frame == null) {
+      return null;
+    }
+    return (home + 3 * search + 2 * detail + 4 * frame) / 10;
+  }
+
+  bool get slowSource {
+    if (stage == ProbeStage.failed) return errorCode != 'CANCELLED';
+    // Playback can succeed even if the homepage failed. Never give an
+    // incomplete sample a numeric score or penalize a cancelled probe.
+    final score = scoreMs;
+    return success && (score == null || score > 15000);
+  }
+
   String get status => problem ?? (success && slow ? '首帧缓慢' : stage.label);
 }
 
@@ -113,6 +159,12 @@ LineChoice? probeEpisode(VideoDetail detail, int number) {
   }
   return null;
 }
+
+String _errorCode(Object error) => switch (error) {
+  SourceException e => e.code,
+  TimeoutException _ => 'TIMEOUT',
+  _ => 'UNAVAILABLE',
+};
 
 String _problem(String code) => switch (code) {
   'NO_MATCH' => '未找到同名作品',
@@ -138,8 +190,15 @@ final class _ProbeTask {
   SourceRegistry? registry;
   PlaybackSession? session;
   Completer<bool>? advanced;
+  Completer<void>? homeCancellation;
+
+  void cancelHome() {
+    homeCancellation?.complete();
+    homeCancellation = null;
+  }
 
   void release() {
+    cancelHome();
     final done = advanced;
     advanced = null;
     if (done != null && !done.isCompleted) done.complete(false);
@@ -158,6 +217,7 @@ class SourceSpeedProbe extends ChangeNotifier {
     required this.network,
     required this.onBusy,
     this.checkSource,
+    this.homepage,
     this.createSession,
     this.onMeasured,
     this.parallelism = 3,
@@ -170,22 +230,47 @@ class SourceSpeedProbe extends ChangeNotifier {
   final String Function(String) network;
   final ValueChanged<bool> onBusy;
   final ValueChanged<String>? checkSource;
+
+  /// Supplying a homepage request selects the four-stage management test.
+  final Future<void> Function(ProbeTarget target, Future<void> cancelled)?
+  homepage;
   final ValueChanged<ProbeResult>? onMeasured;
   List<ProbeResult> _activeRows = const [];
   final PlaybackSession Function(PlayerRequest)? createSession;
   List<ProbeResult> rows;
 
-  /// Present successful measurements by elapsed time only when the entire
-  /// batch finishes. Keep rows stable while the user watches or cancels.
+  bool get _finished => hasRun && !running && !interrupted;
+
+  /// Keep rows stable while the user watches or cancels. Management results
+  /// also preserve plugin order for tied scores and for all unscored rows.
   List<ProbeResult> get displayRows {
-    if (!hasRun || running || interrupted || successful < 2) return rows;
+    if (!_finished) return rows;
+    if (homepage != null) {
+      final ranked = rows.indexed.toList()
+        ..sort((a, b) {
+          final score = (a.$2.scoreMs ?? double.infinity).compareTo(
+            b.$2.scoreMs ?? double.infinity,
+          );
+          return score != 0 ? score : a.$1.compareTo(b.$1);
+        });
+      return [for (final entry in ranked) entry.$2];
+    }
+    if (successful < 2) return rows;
     final played = rows.where((r) => r.success).toList()
       ..sort((a, b) => a.frameMs!.compareTo(b.frameMs!));
     return [...played, ...rows.where((r) => !r.success)];
   }
 
+  List<ProbeResult> get slowSources =>
+      homepage != null && _finished && completed == rows.length
+      ? displayRows.where((r) => r.slowSource).toList()
+      : const [];
+
   ProbeResult? get fastest {
-    if (running || !hasRun || interrupted) return null;
+    if (!_finished) return null;
+    if (homepage != null) {
+      return displayRows.where((r) => r.scoreMs != null).firstOrNull;
+    }
     ProbeResult? winner;
     for (final row in rows) {
       if (row.success && (winner == null || row.frameMs! < winner.frameMs!))
@@ -216,6 +301,17 @@ class SourceSpeedProbe extends ChangeNotifier {
   int get successful => rows.where((r) => r.success).length;
 
   bool _live(int generation) => !_closed && _run == generation && running;
+
+  void invalidateNetwork() {
+    if (_closed) return;
+    if (running) {
+      stop();
+    } else if (homepage != null && _finished) {
+      interrupted = true;
+      notifyListeners();
+    }
+  }
+
   void stop() {
     if (!running) return;
     _run++;
@@ -259,7 +355,13 @@ class SourceSpeedProbe extends ChangeNotifier {
     await _runRows(single: single);
   }
 
-  Future<void> _runRows({String? single}) async {
+  Future<void> retryVerified(ProbeResult row) async {
+    if (_closed || !_finished || !rows.contains(row) || !row.needsVerification)
+      return;
+    await _runRows(only: row.target);
+  }
+
+  Future<void> _runRows({String? single, ProbeTarget? only}) async {
     final ticket = ++_run;
     running = hasRun = true;
     interrupted = false;
@@ -267,6 +369,8 @@ class SourceSpeedProbe extends ChangeNotifier {
     for (final (index, target) in targets.indexed) {
       if (single != null && target.selection?.choice.line.id != single)
         continue;
+      if (only != null && !identical(target, only)) continue;
+      rows[index]._clearVerification();
       final row = ProbeResult(target);
       rows[index] = row;
       batch.add(row);
@@ -284,12 +388,20 @@ class SourceSpeedProbe extends ChangeNotifier {
           await _measure(row, ticket, task);
         } catch (error) {
           if (!_live(ticket)) return;
-          final code = switch (error) {
-            SourceException e => e.code,
-            TimeoutException _ => 'TIMEOUT',
-            _ => 'UNAVAILABLE',
-          };
+          final code = _errorCode(error);
           row.errorCode = code;
+          final registry = task.registry;
+          if (homepage != null &&
+              code == 'VERIFICATION_REQUIRED' &&
+              error is SourceException &&
+              registry != null) {
+            final source = registry.provider(row.manifest.id);
+            if (source is WebSourceProvider &&
+                source.challengeEntry(error) != null) {
+              row._verification = (registry: registry, ticket: error);
+              task.registry = null;
+            }
+          }
           row.problem = code == 'NOT_FOUND' && row.line != null
               ? '播放资源不存在'
               : _problem(code);
@@ -348,6 +460,31 @@ class SourceSpeedProbe extends ChangeNotifier {
     checkSource?.call(id);
     check();
     if (!row.manifest.supportsPlayback) throw const SourceException('NO_MEDIA');
+    final home = homepage;
+    if (home != null) {
+      stage(ProbeStage.home);
+      final cancel = task.homeCancellation = Completer<void>();
+      final timer = Stopwatch()..start();
+      try {
+        // A proxy check or plugin callback may still be awaiting a result
+        // after the user stops. Do not let it hold up this worker.
+        await Future.any<void>([home(row.target, cancel.future), cancel.future])
+            .timeout(const Duration(seconds: 20));
+        check();
+        row.homeMs = timer.elapsedMilliseconds;
+      } catch (error) {
+        check();
+        task.cancelHome();
+        row.homeProblem = switch (_errorCode(error)) {
+          'ACCESS_DENIED' => '访问受限',
+          'POLICY_DENIED' => '地址不可用',
+          'NOT_FOUND' => '首页不存在',
+          final code => _problem(code),
+        };
+      } finally {
+        task.homeCancellation = null;
+      }
+    }
     final source = row.target.fresh();
     final registry = task.registry = SourceRegistry(providers: [source]);
     final selected = row.target.selection;
@@ -371,29 +508,59 @@ class SourceSpeedProbe extends ChangeNotifier {
         row.selectedVideoId = hit.videoId;
       } else {
         stage(ProbeStage.search);
+        if (home != null) timer.reset();
         final reply = await registry.search(testedTitle, sourceIds: [id]).first;
         row.searchMs = timer.elapsedMilliseconds;
         check();
         if (reply.error != null) throw reply.error!;
-        final matches = reply.data!.items
+        final items = reply.data!.items;
+        final matches = items
             .where((item) => _titleKey(item.title) == key)
             .toList();
-        if (matches.isEmpty) throw const SourceException('NO_MATCH');
+        if (matches.isEmpty && home == null) {
+          throw const SourceException('NO_MATCH');
+        }
+        if (items.isEmpty) throw const SourceException('NOT_FOUND');
+        final sample = matches.firstOrNull ?? items.first;
         row.exactMatches = matches.length;
-        row.selectedVideoId = matches.first.id;
+        row.selectedVideoId = sample.id;
+        if (home != null) row.sampleTitle = sample.title;
       }
       stage(ProbeStage.detail);
       timer.reset();
       detail = await registry.detail(id, row.selectedVideoId!);
       row.detailMs = timer.elapsedMilliseconds;
       check();
-      if (_titleKey(detail.title) != key ||
-          detail.pluginId != null && detail.pluginId != id) {
+      if (detail.pluginId != null && detail.pluginId != id) {
         throw const SourceException('NO_MATCH');
       }
-      final matched = probeEpisode(detail, testedEpisode);
-      if (matched == null) throw const SourceException('NO_EPISODE');
-      choice = matched;
+      if (home != null) {
+        // This compares providers, not editions of a particular work. A
+        // movie or special without any episode number is a valid sample.
+        row.sampleTitle = detail.title;
+        final line = detail.lines
+            .where((l) => l.episodes.isNotEmpty)
+            .firstOrNull;
+        if (line == null) throw const SourceException('NO_EPISODE');
+        choice = (line: line, episode: line.episodes.first);
+        // Keep the validated episode page even when resolving or decoding
+        // later fails. Never use the media URL as an original-site link.
+        final page = choice.episode.pageUrl;
+        final site = row.manifest;
+        if (site.type == 'web' &&
+            page != null &&
+            site.allowsNavigation(page) &&
+            page.origin == site.baseUrl.origin &&
+            page.path.startsWith(site.play['prefix'] as String)) {
+          row._playbackPage = page;
+        }
+      } else {
+        if (_titleKey(detail.title) != key)
+          throw const SourceException('NO_MATCH');
+        final matched = probeEpisode(detail, testedEpisode);
+        if (matched == null) throw const SourceException('NO_EPISODE');
+        choice = matched;
+      }
     }
     row.line = detail.lines.indexOf(choice.line) + 1;
     stage(ProbeStage.resolve);
@@ -439,7 +606,7 @@ class SourceSpeedProbe extends ChangeNotifier {
         s.frameMs == null ||
         s.visible?.hasVisualFrame != true ||
         s.error != null) {
-      throw SourceException(s.error ?? 'MEDIA_UNPLAYABLE');
+      throw s.challenge ?? SourceException(s.error ?? 'MEDIA_UNPLAYABLE');
     }
     row.frameMs = s.frameMs;
     stage(ProbeStage.verify);
@@ -480,6 +647,9 @@ class SourceSpeedProbe extends ChangeNotifier {
     if (_closed) return;
     _closed = true;
     stop();
+    for (final row in rows) {
+      row._clearVerification();
+    }
     super.dispose();
   }
 }

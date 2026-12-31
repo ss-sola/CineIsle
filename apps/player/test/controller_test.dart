@@ -212,6 +212,44 @@ void main() {
   );
 
   test(
+    'batch disable persists only the selected sources and keeps files',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('cine-source-speed-');
+      addTearDown(() => dir.delete(recursive: true));
+      Future<AppController> open() =>
+          AppController.open(dir, installationDirectory: dir);
+      final app = await open();
+      final fast = manifest('fast'),
+          one = manifest('slow-one'),
+          two = manifest('slow-two');
+      try {
+        for (final source in [fast, one, two]) {
+          await app.importManifest(source);
+        }
+        await expectLater(
+          app.setSourcesEnabled([fast.id, 'removed'], false),
+          throwsA(isA<SourceException>()),
+        );
+        await app.setSourcesEnabled([one.id, two.id], false);
+        expect(app.sources.where((s) => s.enabled).single.id, fast.id);
+      } finally {
+        await app.close();
+      }
+      final restored = await open();
+      try {
+        expect(restored.sources, hasLength(3));
+        expect(
+          restored.sources.where((s) => !s.enabled).map((s) => s.id),
+          unorderedEquals([one.id, two.id]),
+        );
+        await restored.setSourceEnabled(two.id, true);
+        expect(restored.sources.where((s) => !s.enabled).single.id, one.id);
+      } finally {
+        await restored.close();
+      }
+    },
+  );
+  test(
     'install only structured HTTP, disable, remove, reimport origin boundary',
     () async {
       final dir = Directory.systemTemp.createTempSync('isle-host-');

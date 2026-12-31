@@ -11,6 +11,17 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'windows_frame.dart';
 import 'public_reader.dart';
 
+enum SiteVisit {
+  verification('原站验证', retry: true),
+  loginRequired('原站登录', retry: true),
+  login('原站登录'),
+  playback('原站播放');
+
+  const SiteVisit(this.title, {this.retry = false});
+  final String title;
+  final bool retry;
+}
+
 /// Only validated plugin rules may request a page. The browser never executes
 /// plugin-supplied code and only navigates to the declared HTTPS origin.
 class BrowserReader {
@@ -78,8 +89,7 @@ class BrowserReader {
     BuildContext context,
     SourceManifest site,
     Uri entry, {
-    required bool login,
-    bool retry = true,
+    required SiteVisit visit,
   }) async {
     if (_presenting || _clearing || !allowsSitePage(site, entry)) return false;
     _presenting = true;
@@ -89,12 +99,11 @@ class BrowserReader {
       return await Navigator.of(context).push<bool>(
             MaterialPageRoute<bool>(
               fullscreenDialog: true,
-              builder: (_) => _VerificationPage(
+              builder: (_) => _OriginalSitePage(
                 site: site,
                 entry: entry,
                 environment: env,
-                login: login,
-                retry: retry,
+                visit: visit,
               ),
             ),
           ) ??
@@ -311,23 +320,22 @@ SourceException? siteRedirect(
 /// Native original-site interaction only. No inspector, JS bridge handlers,
 /// DOM reads, URL logging, cookie export or background form submission here.
 /// Returning true means "perform one retry", never "login succeeded".
-class _VerificationPage extends StatefulWidget {
-  const _VerificationPage({
+class _OriginalSitePage extends StatefulWidget {
+  const _OriginalSitePage({
     required this.site,
     required this.entry,
     required this.environment,
-    required this.login,
-    required this.retry,
+    required this.visit,
   });
   final SourceManifest site;
   final Uri entry;
   final WebViewEnvironment? environment;
-  final bool login, retry;
+  final SiteVisit visit;
   @override
-  State<_VerificationPage> createState() => _VerificationPageState();
+  State<_OriginalSitePage> createState() => _OriginalSitePageState();
 }
 
-class _VerificationPageState extends State<_VerificationPage> {
+class _OriginalSitePageState extends State<_OriginalSitePage> {
   bool _loading = true, _blocked = false;
   bool _navigated = false;
   int _revision = 0;
@@ -359,7 +367,7 @@ class _VerificationPageState extends State<_VerificationPage> {
 
   @override
   Widget build(BuildContext context) {
-    final title = widget.login ? '原站登录' : '原站验证';
+    final title = widget.visit.title;
     final site = widget.site;
     final revision = _revision;
     bool active() => mounted && revision == _revision && !_blocked;
@@ -398,7 +406,7 @@ class _VerificationPageState extends State<_VerificationPage> {
           ),
           TextButton(
             onPressed: _blocked ? null : () => Navigator.pop(context, true),
-            child: Text(widget.retry ? '完成并重试' : '完成'),
+            child: Text(widget.visit.retry ? '完成并重试' : '完成'),
           ),
           if (WindowsFrame.enabled) const SizedBox(width: WindowsFrame.width),
         ],
@@ -412,7 +420,8 @@ class _VerificationPageState extends State<_VerificationPage> {
       body: SafeArea(
         child: Column(
           children: [
-            if (MediaQuery.sizeOf(context).height > 480 &&
+            if (widget.visit != SiteVisit.playback &&
+                MediaQuery.sizeOf(context).height > 480 &&
                 MediaQuery.viewInsetsOf(context).bottom == 0)
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -420,7 +429,7 @@ class _VerificationPageState extends State<_VerificationPage> {
                   vertical: 10,
                 ),
                 child: Text(
-                  widget.retry
+                  widget.visit.retry
                       ? '请在原站完成操作，再点右上角重试。映屿不读取密码和验证码。'
                       : '仅在原站输入账号信息。登录状态由应用内浏览器保留。',
                   style: Theme.of(context).textTheme.bodySmall,

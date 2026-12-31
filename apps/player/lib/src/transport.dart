@@ -1,10 +1,46 @@
-import 'package:cineisle_plugin_engine/cineisle_plugin_engine.dart';
-
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cineisle_core/cineisle_core.dart';
 import 'package:cineisle_downloads/cineisle_downloads.dart';
+import 'package:cineisle_plugin_engine/cineisle_plugin_engine.dart';
 import 'package:flutter/foundation.dart';
+
+/// A fresh GET of the declared site root, never a plugin-supplied search URL.
+Future<void> fetchHomepage(
+  SourceManifest manifest,
+  Future<void> cancelled, {
+  required bool builtIn,
+}) async {
+  final url = manifest.baseUrl;
+  if (url.hasQuery || !manifest.allowsNavigation(url)) {
+    throw const SourceException('POLICY_DENIED');
+  }
+  // Proxy discovery may have finished after the batch was stopped.
+  var stopped = false;
+  final stop = cancelled.then<void>((_) => stopped = true);
+  await Future<void>.value();
+  if (stopped) throw const SourceException('CANCELLED');
+  final connection = PublicHttp(builtIn: builtIn);
+  try {
+    await Future.any<void>([
+      stop,
+      connection.bytes(
+        url,
+        manifest.siteHosts,
+        max: 2 * 1024 * 1024,
+        redirects: 3,
+      ),
+    ]).timeout(const Duration(seconds: 15));
+    if (stopped) throw const SourceException('CANCELLED');
+  } on TransferFailure catch (e) {
+    throw SourceException(e.code);
+  } on TimeoutException {
+    throw const SourceException('TIMEOUT');
+  } finally {
+    connection.close();
+  }
+}
 
 Future<Map<String, dynamic>> postJson(
   SourceManifest manifest,

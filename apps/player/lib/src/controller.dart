@@ -14,6 +14,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_updates.dart';
 import 'install_folders.dart';
 import 'offline_hls_vault.dart';
 
@@ -21,6 +22,7 @@ import 'line_test_dialog.dart';
 import 'line_times.dart';
 import 'recent_index.dart';
 import 'source_import.dart';
+import 'source_speed_dialog.dart';
 import 'selection.dart';
 import 'speed_probe.dart';
 import 'speed_test.dart';
@@ -42,6 +44,26 @@ class AppController extends CineIsleController {
   double get captionWidth => WindowsFrame.enabled ? WindowsFrame.width : 0;
   @override
   Widget dragRegion(Widget child) => WindowsFrame.dragRegion(child);
+
+  AppUpdates? updates;
+  @override
+  Widget? get updateSettings =>
+      updates == null ? null : UpdateSettings(updates!);
+
+  Future<void> enableUpdates() async {
+    final platform = UpdatePlatform();
+    if (isDemo || !platform.supported || updates != null) return;
+    final saved = await db.preference<Map>(AppUpdates.key);
+    if (_closed) return;
+    updates = AppUpdates(
+      saved: saved,
+      platform: platform,
+      close: close,
+      available: () => !_closed && !_playing && _probe == null,
+      save: (values) => _persist(() => db.setSetting(AppUpdates.key, values)),
+    );
+    _update();
+  }
 
   final BrowserReader? browser;
   final InstallFolders? installation;
@@ -477,7 +499,10 @@ class AppController extends CineIsleController {
           : ActivityKind.otherNetwork,
     );
     if (_queueReady) _syncDownloads();
-    if (_network != 'unknown') _probe?.stop();
+    if (_network != 'unknown') {
+      _probe?.invalidateNetwork();
+      _sourceScores.clear();
+    }
     _selection.clear();
     _openingMedia = null;
     _network = next;
@@ -527,6 +552,7 @@ class AppController extends CineIsleController {
     activityLog.removeListener(_saveLog);
     _flushLog();
     _closed = true;
+    updates?.dispose();
     _playerWindow?.close();
     _playerWindow = null;
     _refreshScores?.cancel();
@@ -579,7 +605,9 @@ class AppController extends CineIsleController {
       context,
       web.manifest,
       entry,
-      login: challenge.code == 'LOGIN_REQUIRED',
+      visit: challenge.code == 'LOGIN_REQUIRED'
+          ? SiteVisit.loginRequired
+          : SiteVisit.verification,
     );
     return retry && context.mounted && identical(_web(id), web);
   }
@@ -593,8 +621,7 @@ class AppController extends CineIsleController {
       context,
       web.manifest,
       entry,
-      login: true,
-      retry: false,
+      visit: SiteVisit.login,
     );
   }
 
@@ -668,6 +695,7 @@ class AppController extends CineIsleController {
       await db.setSetting(LineTimes.setting, []);
     });
     _lineTimes.load(const []);
+    _sourceScores.clear();
     _samples = [];
     _update();
   }
@@ -760,6 +788,8 @@ class AppController extends CineIsleController {
     if (!supportsLocalProxy || _closed) return;
     await db.setSetting('localProxy', enabled);
     if (_closed) return;
+    _probe?.invalidateNetwork();
+    _sourceScores.clear();
     _explicitProxy = enabled;
     _autoProxy = false;
     _applyProxy(enabled == true);
@@ -875,6 +905,133 @@ class AppController extends CineIsleController {
     } finally {
       probe.dispose();
       _probe = null;
+    }
+  }
+
+  final _sourceScores = <String, double>{};
+  @override
+  Map<String, double> get sourceScores => Map.unmodifiable(_sourceScores);
+  @override
+  bool get canTestAllSources =>
+      !isDemo && !_closed && !_playing && _probe == null;
+
+  @override
+  Future<void> testAllSources(BuildContext context) async {
+    if (!canTestAllSources) return;
+    final disabled = <SourceManifest>[];
+    final targets = <String, ProbeTarget>{};
+    for (final m in registry.manifests) {
+      if (registry.isEnabled(m.id)) {
+        targets[m.id] = ProbeTarget(
+          registry.provider(m.id),
+          website: webProfiles.contains(m.id),
+        );
+      } else {
+        disabled.add(m);
+      }
+    }
+    if (targets.isEmpty) return;
+    bool current(ProbeTarget t) {
+      final id = t.provider.manifest.id;
+      return !_closed &&
+          registry.isEnabled(id) &&
+          identical(t.provider, registry.provider(id));
+    }
+
+    // Resolve the desktop proxy once, before any of the timed requests.
+    final website = targets.values.where((t) => t.website).firstOrNull;
+    if (website != null) _detectForRequestedPage(website.provider.manifest.id);
+    late final SourceSpeedProbe probe;
+    probe = _probe = SourceSpeedProbe(
+      targets.values.toList(),
+      parallelism: probeParallelism,
+      skipAds: playbackPreferences.skipAds,
+      network: _speedNetwork,
+      homepage: measureHomepage,
+      checkSource: (id) {
+        if (!current(targets[id]!)) {
+          throw const SourceException('CANCELLED');
+        }
+      },
+      onBusy: (busy) {
+        if (_closed) return;
+        if (busy) _selection.clear();
+        _playbackPriority(busy, keepSearch: true);
+        if (!busy && !probe.interrupted) {
+          _sourceScores.clear();
+          for (final row in probe.rows) {
+            final score = row.scoreMs;
+            if (score != null && current(row.target)) {
+              _sourceScores[row.manifest.id] = score;
+            }
+          }
+        }
+      },
+    );
+    try {
+      final checking = _checkingProxy;
+      if (checking != null) await checking;
+      if (_closed || !context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => SourceSpeedDialog(
+          probe: probe,
+          disabled: disabled,
+          captionInset: WindowsFrame.enabled ? WindowsFrame.height : 0,
+          verifyOriginal: (dialogContext, row) async {
+            final reader = browser;
+            if (reader == null ||
+                !current(row.target) ||
+                !probe.rows.contains(row) ||
+                probe.running ||
+                probe.interrupted ||
+                !row.needsVerification) {
+              throw const SourceException('CANCELLED');
+            }
+            final entry = row.verificationPage;
+            // A stale ticket can only trigger a fresh probe, not navigation.
+            if (entry == null) return true;
+            final retry = await reader.present(
+              dialogContext,
+              row.manifest,
+              entry,
+              visit: SiteVisit.verification,
+            );
+            return retry && dialogContext.mounted && current(row.target);
+          },
+          openOriginal: (dialogContext, row) async {
+            final page = row.playbackPage;
+            final reader = browser;
+            if (page == null ||
+                reader == null ||
+                !current(row.target) ||
+                !probe.rows.contains(row) ||
+                probe.running) {
+              throw const SourceException('CANCELLED');
+            }
+            await reader.present(
+              dialogContext,
+              row.manifest,
+              page,
+              visit: SiteVisit.playback,
+            );
+          },
+          disableSlow: () async {
+            final slow = probe.slowSources;
+            if (slow.isEmpty || !slow.every((r) => current(r.target))) {
+              throw const SourceException('CANCELLED');
+            }
+            await setSourcesEnabled([
+              for (final r in slow) r.manifest.id,
+            ], false);
+          },
+        ),
+      );
+    } finally {
+      probe.dispose();
+      _probe = null;
+      _update();
     }
   }
 
@@ -1190,15 +1347,38 @@ class AppController extends CineIsleController {
   }
 
   @override
-  Future<void> setSourceEnabled(String id, bool enabled) async {
-    _selection.clear();
-    registry.setEnabled(id, enabled);
-    if (!enabled) {
-      await queue.pauseSource(id);
-      await recent.forget(id);
+  Future<void> setSourceEnabled(String id, bool enabled) =>
+      setSourcesEnabled([id], enabled);
+
+  Future<void> setSourcesEnabled(List<String> ids, bool enabled) async {
+    if (_closed || !ids.every(registry.contains)) {
+      throw const SourceException('CANCELLED');
     }
-    await _saveSources();
-    _update();
+    final changed = ids
+        .where((id) => registry.isEnabled(id) != enabled)
+        .toSet();
+    _selection.clear();
+    for (final id in changed) {
+      registry.setEnabled(id, enabled);
+    }
+    try {
+      if (!enabled) {
+        for (final id in changed) {
+          await queue.pauseSource(id);
+          await recent.forget(id);
+        }
+      }
+      await _saveSources();
+    } catch (_) {
+      if (!_closed) {
+        for (final id in changed) {
+          if (registry.contains(id)) registry.setEnabled(id, !enabled);
+        }
+      }
+      rethrow;
+    } finally {
+      _update();
+    }
   }
 
   Future<void> _saveSources() => db.transaction(() async {
@@ -1305,6 +1485,7 @@ class AppController extends CineIsleController {
     await queue.pauseSource(id);
     await recent.forget(id);
     _lineTimes.forget(id);
+    _sourceScores.remove(id);
     await db.setSetting(LineTimes.setting, _lineTimes.snapshot());
     registry.remove(id);
     webProfiles.remove(id);

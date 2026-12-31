@@ -14,6 +14,7 @@ import 'package:cineisle/src/windows_frame.dart';
 import 'package:cineisle_downloads/cineisle_downloads.dart';
 import 'package:cineisle/src/controller.dart';
 import 'package:cineisle/src/speed_test.dart';
+import 'package:cineisle/src/source_speed_dialog.dart';
 import 'package:cineisle/src/line_test_dialog.dart';
 import 'package:cineisle_core/cineisle_core.dart';
 import 'package:cineisle_plugin_engine/cineisle_plugin_engine.dart';
@@ -580,6 +581,107 @@ Future<void> runCheck(AppController controller) async {
     throw StateError('home');
   await frame(520);
   await shot('home');
+  if (env['CINE_SITE_ALL_SPEED'] == '1') {
+    await activate('nav-sources');
+    await activate('test-all');
+    if (!await until(() => member('source-speed-dialog') != null, 6000)) {
+      throw StateError('source speed dialog');
+    }
+    final dialog = nodes()
+        .map((e) => e.widget)
+        .whereType<SourceSpeedDialog>()
+        .single;
+    final probe = dialog.probe;
+    await until(() => probe.hasRun && !probe.running, 90000);
+    await shot('source-speed');
+    record('source-speed', {
+      'interrupted': probe.interrupted,
+      'running': probe.running,
+      'disabled': dialog.disabled.length,
+      'rows': [
+        for (final r in probe.displayRows)
+          {
+            'source': r.manifest.id,
+            'home': r.homeMs,
+            'search': r.searchMs,
+            'detail': r.detailMs,
+            'frame': r.frameMs,
+            'score': r.scoreMs,
+            'stage': r.stage.name,
+            'error': r.errorCode,
+          },
+      ],
+    });
+    if (env['CINE_SITE_VERIFY'] == '1') {
+      final row = probe.rows.firstWhere((r) => r.manifest.id == id);
+      if (Platform.isWindows) await windowManager.show(inactive: true);
+      await activate('verify-original-$id');
+      if (!await until(
+        () => strings().contains('原站验证 · ${row.manifest.name}'),
+        10000,
+      )) {
+        throw StateError('Missing verification view');
+      }
+      final loaded = await until(
+        () => !nodes().any((e) => e.widget is LinearProgressIndicator),
+        60000,
+      );
+      await frame(700);
+      record('source-verification', {
+        'loadingTimedOut': !loaded,
+        'blocked': strings().contains('重新打开原站'),
+        'retry': strings().contains('完成并重试'),
+      });
+      // Never capture or submit the verification form during unattended QA.
+      nodes().map((e) => e.widget).whereType<CloseButton>().last.onPressed!();
+      await frame(550);
+      record('verification-cancel', {
+        'sameResults':
+            member('source-speed-dialog') != null &&
+            probe.rows.contains(row) &&
+            !probe.running,
+      });
+    }
+    if (env['CINE_SITE_VISIT'] == '1') {
+      final row = probe.rows.firstWhere((r) => r.manifest.id == id);
+      await activate('visit-original-$id');
+      if (!await until(
+        () => strings().contains('原站播放 · ${row.manifest.name}'),
+        10000,
+      )) {
+        throw StateError('Missing original site view');
+      }
+      final loaded = await until(
+        () => !nodes().any((e) => e.widget is LinearProgressIndicator),
+        18000,
+      );
+      await frame(700);
+      await shot('source-original');
+      record('source-original', {
+        'source': id,
+        'loaded': loaded && !strings().contains('重新打开原站'),
+      });
+      final close = nodes().map((e) => e.widget).whereType<CloseButton>().last;
+      close.onPressed!();
+      await frame(550);
+      record('source-return', {
+        'sameResults':
+            member('source-speed-dialog') != null &&
+            probe.rows.contains(row) &&
+            !probe.running,
+      });
+    }
+    await activate('close-source-speed');
+    await shot('source-rank');
+    await activate('test-all');
+    await until(() => member('close-source-speed') != null, 6000);
+    await activate('close-source-speed');
+    record('source-speed-cancel', {
+      'idle': controller.canTestAllSources,
+      'scores': controller.sourceScores,
+    });
+    return;
+  }
   if (env['CINE_SITE_FRAME'] == '1') await exerciseFrame();
   if (env['CINE_SITE_LAYOUT'] == '1') {
     await activate('nav-sources');

@@ -1,0 +1,40 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "tv.kxvod.web",
+    "name": "开心影院",
+    "version": "1.0.0",
+    "type": "web",
+    "baseUrl": "https://www.kxvod.tv/",
+    "search": {
+      "path": "/index.php/vod/search/wd/",
+      "queryKey": "wd",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/index.php/vod/detail/id/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/index.php/vod/play/id/"
+    },
+    "capabilities": ["search", "detail", "play"]
+  },
+  "rules": {
+    "card": ".hl-one-list .hl-item-title a[href]",
+    "link": ".hl-item-wrap",
+    "name": ".hl-item-title a",
+    "cover": ".hl-item-thumb",
+    "remark": ".remarks",
+    "heading": "h1.hl-dc-title",
+    "poster": ".hl-dc-pic .hl-item-thumb",
+    "description": ".hl-content-text",
+    "episode": ".hl-plays-list a[href]",
+    "labelFromText": true,
+    "episodePath": "/index.php/vod/play/id/{video}/sid/{line}/nid/{episode}.html",
+    "searchSuffix": ".html",
+    "detailSuffix": ".html",
+    "preferredLine": "1",
+    "documentPlayback": "playerJson"
+  }
+}

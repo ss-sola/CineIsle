@@ -22,7 +22,7 @@ Future<void> main() async {
     await windowManager.setTitle('CineIsle · 映屿');
     await windowManager.setMinimumSize(const Size(640, 440));
   }
-  runApp(const CineIsleApp(captureErrors: true));
+  runApp(const CineIsleApp(captureErrors: true, checkUpdates: true));
 }
 
 class CineIsleApp extends StatefulWidget {
@@ -31,7 +31,9 @@ class CineIsleApp extends StatefulWidget {
     this.preview = false,
     this.bootstrap,
     this.captureErrors = false,
+    this.checkUpdates = false,
   });
+  final bool checkUpdates;
   final bool captureErrors;
   final bool preview;
   final Future<AppController> Function()? bootstrap;
@@ -42,6 +44,7 @@ class CineIsleApp extends StatefulWidget {
 class _CineIsleAppState extends State<CineIsleApp> with WidgetsBindingObserver {
   late Future<AppController> _future;
   AppController? _app;
+  bool _scheduled = false;
   RuntimeErrors? _errors;
   @override
   void initState() {
@@ -126,8 +129,22 @@ class _CineIsleAppState extends State<CineIsleApp> with WidgetsBindingObserver {
       home: FutureBuilder<AppController>(
         future: _future,
         builder: (context, snapshot) {
-          if (snapshot.hasData)
-            return CineIsleShell(controller: snapshot.requireData);
+          if (snapshot.hasData) {
+            final app = snapshot.requireData;
+            if (widget.checkUpdates &&
+                !widget.preview &&
+                widget.bootstrap == null &&
+                !_scheduled) {
+              _scheduled = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                if (!context.mounted) return;
+                await app.enableUpdates();
+                if (context.mounted)
+                  await app.updates?.check(context, onLaunch: true);
+              });
+            }
+            return CineIsleShell(controller: app);
+          }
           if (snapshot.hasError)
             return Scaffold(
               body: Center(

@@ -11,6 +11,7 @@ abstract class CineIsleController extends ChangeNotifier {
   List<UiVideo> get favorites;
   List<UiDownload> get downloads;
   final activityLog = ActivityLog();
+  Widget? get updateSettings => null;
   bool get canExportLog => false;
   Future<bool> exportLog(String contents) async => false;
   bool _autoWifi = true;
@@ -111,6 +112,11 @@ abstract class CineIsleController extends ChangeNotifier {
     List<UiVideo> items, {
     int episode = 1,
   }) async => null;
+  bool get canTestAllSources => false;
+  Future<void> testAllSources(BuildContext context) async {}
+
+  /// Session-only composite times in milliseconds, keyed by source ID.
+  Map<String, double> get sourceScores => const {};
   bool get canInstall => false;
   Future<void> installSource(BuildContext context) async {}
   bool hasOffline(UiVideo video) =>

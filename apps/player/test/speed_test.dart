@@ -19,13 +19,14 @@ class _Provider implements SourceProvider {
   Future<void>? waitDetail;
   final lineGates = <String, Completer<void>>{};
   String detailTitle = "样片";
+  Uri baseUrl = Uri.parse('https://api.example.org/');
   @override
   SourceManifest get manifest => SourceManifest(
     id: 'org.example.$name',
     name: '示例片源 $name',
     version: '1.0.0',
     type: 'http',
-    baseUrl: Uri.parse('https://api.example.org/'),
+    baseUrl: baseUrl,
   );
   @override
   Future<SearchPage> search(String keyword, {int page = 1}) async {
@@ -131,13 +132,18 @@ void main() {
     one = _Provider('one');
     two = _Provider('two');
   });
-  SourceSpeedProbe build([List<ProbeTarget>? targets, int parallelism = 3]) {
+  SourceSpeedProbe build([
+    List<ProbeTarget>? targets,
+    int parallelism = 3,
+    Future<void> Function(ProbeTarget, Future<void>)? homepage,
+  ]) {
     final p = SourceSpeedProbe(
       targets ??
           [ProbeTarget(one, website: false), ProbeTarget(two, website: false)],
       network: (_) => 'wifi',
       onBusy: priority.add,
       parallelism: parallelism,
+      homepage: homepage,
       createSession: (request) {
         expect(request.probe, true);
         expect(request.automaticLines, false);
@@ -178,6 +184,175 @@ void main() {
     ];
     return resultProbeTargets(corpus, registry, {});
   }
+
+  group('management benchmark', () {
+    test('homepage rejects unsafe sites and pre-cancelled requests', () async {
+      final target = ProbeTarget(one, website: false);
+      final cancelled = Completer<void>();
+      one.baseUrl = Uri.parse('http://api.example.org/');
+      await expectLater(
+        measureHomepage(target, cancelled.future),
+        throwsA(
+          isA<SourceException>().having((e) => e.code, 'code', 'POLICY_DENIED'),
+        ),
+      );
+      one.baseUrl = Uri.parse('https://api.example.org/');
+      cancelled.complete();
+      await expectLater(
+        measureHomepage(target, cancelled.future),
+        throwsA(
+          isA<SourceException>().having((e) => e.code, 'code', 'CANCELLED'),
+        ),
+      );
+    });
+
+    test(
+      'prefers an exact title or samples the first result and default episode',
+      () async {
+        two.pending = Future.value(
+          const SearchPage(
+            items: [
+              VideoSummary(id: 'other', title: '另一部'),
+              VideoSummary(id: 'later', title: '另一部第二季'),
+            ],
+          ),
+        );
+        two.detailTitle = '另一部（高清）';
+        final p = build(null, 2, (target, _) async {
+          (target.provider as _Provider).calls.add('home');
+        });
+        await p.run('样 片', 1);
+        expect(one.calls, ['home', 'search', 'detail:first', 'play:film:1']);
+        expect(two.calls, ['home', 'search', 'detail:other', 'play:film:1']);
+        expect(p.rows.map((r) => r.sampleTitle), ['样片', '另一部（高清）']);
+        expect(p.rows.map((r) => r.exactMatches), [1, 0]);
+        expect(p.rows.every((r) => r.success && r.scoreMs != null), isTrue);
+        expect(engines, hasLength(2));
+        expect(engines.every((e) => e.released && e.activated == 0), isTrue);
+      },
+    );
+
+    test(
+      'failed homepage still allows playback but cannot outrank a complete row',
+      () async {
+        final p = build(null, 2, (target, _) async {
+          if (target.provider == one) throw TimeoutException('home');
+        });
+        await p.run('样片', 1);
+        final partial = p.rows.first;
+        expect(partial.homeProblem, '请求超时');
+        expect(partial.homeMs, isNull);
+        expect(partial.frameMs, isNotNull);
+        expect(partial.scoreMs, isNull);
+        expect(p.displayRows, [p.rows.last, partial]);
+        expect(p.slowSources, [partial]);
+        expect(p.fastest, same(p.rows.last));
+        one.pending = Future.value(const SearchPage(items: []));
+        two.error = 'VERIFICATION_REQUIRED';
+        await p.run('牧神记', 1);
+        expect(p.rows.map((r) => r.errorCode), [
+          'NOT_FOUND',
+          'VERIFICATION_REQUIRED',
+        ]);
+        expect(p.rows.every((r) => r.scoreMs == null), isTrue);
+        expect(p.fastest, isNull);
+        expect(p.slowSources, p.rows);
+      },
+    );
+
+    test(
+      'uses unrounded 1:3:2:4 scores and stable, completed-only ranking',
+      () {
+        final p = build(
+          [
+            for (final name in ['a', 'b', 'c', 'd', 'e'])
+              ProbeTarget(_Provider(name), website: false),
+          ],
+          2,
+          (_, _) async {},
+        );
+        for (final row in p.rows) {
+          row
+            ..stage = ProbeStage.done
+            ..homeMs = 15000
+            ..searchMs = 15000
+            ..detailMs = 15000
+            ..resolveMs = 1234
+            ..frameMs = 15000;
+        }
+        final [missing, slow, tied, failed, fastest] = p.rows;
+        missing.homeMs = null;
+        slow.homeMs = 15001;
+        failed
+          ..stage = ProbeStage.failed
+          ..frameMs = 30000;
+        fastest
+          ..homeMs = 1000
+          ..searchMs = 2000
+          ..detailMs = 3000
+          ..frameMs = 16000;
+        expect(fastest.scoreMs, 7700);
+        expect(fastest.slowSource, isFalse);
+        expect(tied.scoreMs, 15000);
+        expect(tied.slowSource, isFalse);
+        expect(slow.scoreMs, 15000.1);
+        expect(slow.slowSource, isTrue);
+        expect(failed.scoreMs, isNull);
+        expect(missing.scoreMs, isNull);
+        expect(p.slowSources, isEmpty);
+        p.hasRun = p.running = true;
+        expect(p.slowSources, isEmpty);
+        expect(p.displayRows, p.rows);
+        p.running = false;
+        expect(p.displayRows, [fastest, tied, slow, missing, failed]);
+        expect(p.slowSources, [slow, missing, failed]);
+        failed.errorCode = 'CANCELLED';
+        expect(p.slowSources, [slow, missing]);
+        expect(p.fastest, same(fastest));
+        slow.homeMs = 15000;
+        expect(p.displayRows, [fastest, slow, tied, missing, failed]);
+        slow.homeMs = 15001;
+        var notifications = 0;
+        p.addListener(() => notifications++);
+        p.invalidateNetwork();
+        p.invalidateNetwork();
+        expect(notifications, 1);
+        expect(p.interrupted, isTrue);
+        expect(p.displayRows, p.rows);
+        expect(p.slowSources, isEmpty);
+      },
+    );
+
+    test(
+      'network change cancels active homepages without starting queued work',
+      () async {
+        final gate = Completer<void>();
+        final cancelled = <String>[];
+        final p = build(null, 1, (target, token) async {
+          if (gate.isCompleted) return;
+          unawaited(
+            token.then((_) => cancelled.add(target.provider.manifest.id)),
+          );
+          await gate.future;
+        });
+        final task = p.run('牧神记', 1);
+        expect(p.rows.first.stage, ProbeStage.home);
+        expect(p.rows.last.stage, ProbeStage.waiting);
+        p.invalidateNetwork();
+        await task.timeout(const Duration(seconds: 1));
+        expect(cancelled, [one.manifest.id]);
+        expect(p.interrupted, isTrue);
+        expect(p.rows.every((r) => r.stage == ProbeStage.cancelled), isTrue);
+        expect(one.calls, isEmpty);
+        expect(two.calls, isEmpty);
+        gate.complete();
+        await p.run('样片', 1);
+        expect(p.interrupted, isFalse);
+        expect(p.rows.every((r) => r.scoreMs != null), isTrue);
+        expect(priority, [true, false, true, false]);
+      },
+    );
+  });
 
   test('compare uses the original video IDs directly, once per plugin, without searching', () async {
     final probe = build(scopedTargets());

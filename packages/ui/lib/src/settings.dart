@@ -125,6 +125,14 @@ class _SettingsPage extends StatelessWidget {
                             _DownloadSettings(app: app),
                             const SizedBox(height: 22),
                             _ActivitySettings(app: app),
+                            if (app.updateSettings case final updates?) ...[
+                              const SizedBox(height: 22),
+                              const _SettingHeading(
+                                Icons.system_update_alt,
+                                '应用更新',
+                              ),
+                              _Block(child: updates),
+                            ],
                           ],
                         );
                         return ListView(

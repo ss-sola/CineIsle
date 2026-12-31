@@ -137,12 +137,16 @@ def check_tag(api, tag, commit):
         raise ValueError("The tag no longer matches the tested commit")
 
 
-def publish(tag, commit, directory, api=github, signed=False):
+def publish(tag, commit, directory, api=github, signed=False, windows_sha256=None):
     if not signed:
         raise ValueError("A verified Android release signature is required")
     name = version(tag)
     prerelease = "-" in name
     verify(directory, FILES)
+    # Compare the downloaded asset to the signing job's output, independent
+    # of the checksum file that travelled in the same archive.
+    if windows_sha256 != sha(directory / PLAYER):
+        raise ValueError("Windows package differs from the verified signing result")
     check_tag(api, tag, commit)
     marker = f"<!-- cineisle-release:{commit} -->"
     release = find_release(api, tag)
@@ -157,6 +161,7 @@ def publish(tag, commit, directory, api=github, signed=False):
             "draft": True, "prerelease": prerelease, "generate_release_notes": True,
             "body": "### 安装与更新\n\n"
                     "- Windows x64 请完整解压 `CineIsle-Windows-x64.zip`，运行 `CineIsle/cineisle.exe`。\n"
+                    "- Windows 应用内更新会核对发布签名。请保留 `maintenance.txt`、`maintenance.sig` 和 `CineIsleMaintenance.exe`。旧版首次升级请手动安装。\n"
                     "- Android 手机通常选择 `arm64-v8a`，x86_64 模拟器选择 `x86_64`。"
                     "Android 9 及以上请选择普通 APK，支持从官方 v0.9.2 轮换到项目固定签名。\n"
                     "- Android 7 和 8 请下载文件名带 `7-8` 的兼容包。首次切换签名请先备份数据。\n"
@@ -207,10 +212,22 @@ if __name__ == "__main__":
         set_version(tag)
     elif command == "stage":
         stage(Path("artifacts"), Path("release"))
+    elif command == "sign-windows":
+        import windows_maintenance
+        output = Path('release')
+        verify(output, FILES)
+        windows_maintenance.sign(output / PLAYER, version(tag))
+        write_checksums(output)
+        digest = sha(output / PLAYER)
+        if "GITHUB_OUTPUT" in os.environ:
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output_file:
+                print("sha256=" + digest, file=output_file)
+        print(f"Verified signed Windows inventory for {tag}. Package SHA-256 {digest}")
     elif command == "publish":
         if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/tags/" + tag:
             raise ValueError("Publication requires a tag push")
         publish(tag, os.environ["TESTED_COMMIT"], Path("release"),
-                signed=os.environ.get("SIGNED_APKS") == "true")
+                signed=os.environ.get("SIGNED_APKS") == "true",
+                windows_sha256=os.environ.get("SIGNED_WINDOWS_SHA256"))
     else:
         raise ValueError("Unknown release command")

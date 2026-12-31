@@ -62,17 +62,32 @@
 
 ## 发布版本
 
-将版本标签推送到包含 [Release 工作流](https://github.com/ss-sola/CineIsle/actions/workflows/release.yml) 的提交。以发布 0.9.3 为例，在目标提交上运行以下命令。
+将版本标签推送到包含 [Release 工作流](https://github.com/ss-sola/CineIsle/actions/workflows/release.yml) 的提交。以发布 0.9.7 为例，在目标提交上运行以下命令。
 
 ```sh
-git tag -a v0.9.3 -m "CineIsle 0.9.3"
-git push origin v0.9.3
+git tag -a v0.9.7 -m "CineIsle 0.9.7"
+git push origin v0.9.7
 ```
 
-- 支持 `v0.9.3` 或 `0.9.3`。同一版本只推送其中一种。`v0.9.3-rc.1` 等带预发布后缀的标签会发布为 Pre-release，不替换最新正式版。
+- 支持 `v0.9.7` 或 `0.9.7`。同一版本只推送其中一种。`v0.9.7-rc.1` 等带预发布后缀的标签会发布为 Pre-release，不替换最新正式版。
 - 标签确定应用版本名。Android Release 的基础 `versionCode` 采用 `10000 + Release 工作流的运行序号`，由 Flutter 加上架构偏移。同一次作业重跑保留序号，新发布序号递增。请勿重置该工作流计数器。Windows 保留 `pubspec.yaml` 中的构建号。
-- Android 和 Windows 分别构建并测试。两端插件内容一致，安卓签名、版本和附件校验都通过后，上传到草稿。复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。
+- Android 和 Windows 分别构建并测试。两端插件内容一致，Android 签名、Windows 更新清单签名、版本和附件校验都通过后，上传到草稿。复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。
 - 在 Actions 的 Release 页面选择 Run workflow 默认为普通演练。需要验证固定签名时，只能在 `main` 分支上留空 `preview_tag` 并勾选 `verify_signing`。检查 `CineIsle-Release` 产物即可。两类手动运行都不创建标签或 Release。
+
+### 应用更新与卸载
+
+Windows 和 Android 的「设置 → 应用更新」可检查新版、查看近期 GitHub 发布记录和选择是否接收预发布版本。启动检查默认开启，自动下载默认关闭，安装需要确认。旧版没有此入口时，需先手动安装一次包含该功能的正式版。发布说明取自 Release 正文，不从插件获取安装地址。
+
+- Windows：保留完整便携目录。通过设置或双击 `CineIsleMaintenance.exe` 卸载当前副本；插件、下载、应用支持目录、未知和修改过的文件保留。安装时退出播放器，替换失败时尝试回滚，不要手动删除残留备份。开发目录没有维护程序时不能自动维护。无发布公钥的本地 ZIP 支持卸载，不接受站内安装。
+- Android：按系统和处理器自动选择 APK，首次安装可能需要在系统设置允许此来源，返回后再次点安装。签名不兼容时停止；系统卸载会移除应用私有数据，请先备份。
+
+### Windows 发布签名
+
+从 v0.9.7 开始，官方 Windows 便携包中的 `maintenance.sig` 为 `maintenance.txt` 提供 RSA-3072 / SHA-256 签名。维护程序在更新前核对清单、公钥和各文件摘要。首次安装或从旧预览版迁移时，请从官方 Release 手动下载、核对 SHA256SUMS.txt 并完整解压。此机制用于应用内更新，不提供 Windows Authenticode 证书。
+
+使用独立 RSA-3072 密钥（公钥指数 65537）。在受控的离线环境保管 PEM 私钥，勿提交仓库。把 `openssl rsa -in <私钥文件> -modulus -noout` 输出中 `Modulus=` 后的 768 位十六进制值放入 Actions **Variable** `CINEISLE_WINDOWS_RSA_MODULUS`，把未加密 PEM 文件的单行 Base64 放入 Actions **Secret** `CINEISLE_WINDOWS_KEY_BASE64`。限制发布标签和主分支写权限，先执行 `verify_signing` 演练。维护程序内置公钥，仅接受同一发布密钥签名的更高版本，换钥需要手动迁移。正式签名时缺少配置或密钥不匹配会停止发布。`scripts/package_windows.py` 通过 Windows .NET Framework 编译维护工具；CI 在完成 Android 验签后签署 ZIP 内的 `maintenance.txt` 并刷新附件校验和。
+
+官方 Windows 更新公钥的 SHA-256 指纹（以 DER 格式的 SubjectPublicKeyInfo 计算）为 `55f312818e2f3213dd55b6954ce74d51b21a54102f4a54c3734971bcd08d1022`。正式上传前，发布作业还会把收到的 Windows ZIP 与签名作业单独传递的 SHA-256 进行比对。
 
 ### 固定 Android 签名
 

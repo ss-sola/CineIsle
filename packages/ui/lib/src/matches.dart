@@ -54,14 +54,15 @@ class _MatchList extends StatelessWidget {
       const gap = 18.0;
       final width = (box.maxWidth - gap * (columns - 1) - .1) / columns;
       final rows = groups.toList(growable: false);
-      // Equal-height cards on each line, without speculatively sizing text
-      // from a title length. Do not stretch a single result across a monitor.
+      // Keep every row stable as providers finish or add more versions.
+      final height = width < 440 ? 264.0 : 332.0;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (int i = 0; i < rows.length; i += columns) ...[
             if (i != 0) const SizedBox(height: gap),
-            IntrinsicHeight(
+            SizedBox(
+              height: height,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -72,6 +73,9 @@ class _MatchList extends StatelessWidget {
                   ) ...[
                     if (col != 0) const SizedBox(width: gap),
                     SizedBox(
+                      key: ValueKey(
+                        'match-card-${_titleIdentity(rows[i + col].first.title)}',
+                      ),
                       width: width,
                       child: _MatchGroup(
                         app: app,
@@ -272,17 +276,30 @@ class _MatchGroup extends StatelessWidget {
                       ),
                     ),
                   SizedBox(height: small ? 6 : 10),
-                  for (final v in items)
-                    _row(
-                      v,
-                      counts,
-                      indices,
-                      small,
-                      first[v.sourceId]?.sameVideo(v) == true
-                          ? report?.forItem(v)
-                          : null,
-                      best?.sameVideo(v) == true,
+                  Expanded(
+                    child: SingleChildScrollView(
+                      key: ValueKey(
+                        'match-sources-${_titleIdentity(video.title)}',
+                      ),
+                      primary: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final v in items)
+                            _row(
+                              v,
+                              counts,
+                              indices,
+                              small,
+                              first[v.sourceId]?.sameVideo(v) == true
+                                  ? report?.forItem(v)
+                                  : null,
+                              best?.sameVideo(v) == true,
+                            ),
+                        ],
+                      ),
                     ),
+                  ),
                 ],
               ),
             ),

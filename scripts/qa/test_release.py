@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 from scripts import release as r
-from scripts import sign_android
+from scripts import sign_android, windows_maintenance as maintenance
 
 
 COMMIT = "a" * 40
@@ -120,21 +121,21 @@ class ReleaseTest(unittest.TestCase):
     def test_annotated_tag_publishes_once(self):
         self.api.annotated = True
         r.stage(self.artifacts, self.output)
-        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
+        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertFalse(self.api.draft["draft"])
         self.assertFalse(self.api.draft["prerelease"])
         self.assertEqual(len(self.api.writes), len(r.FILES) + 3)
-        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
+        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertEqual(len(self.api.writes), len(r.FILES) + 3)
 
     def test_retry_finishes_only_missing_assets_and_preserves_latest(self):
         r.stage(self.artifacts, self.output)
         self.api.fail_upload = r.PLUGINS
         with self.assertRaises(ConnectionError):
-            r.publish("1.2.3-rc.1", COMMIT, self.output, self.api, signed=True)
+            r.publish("1.2.3-rc.1", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertTrue(self.api.draft["draft"])
         self.api.fail_upload = None
-        r.publish("1.2.3-rc.1", COMMIT, self.output, self.api, signed=True)
+        r.publish("1.2.3-rc.1", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertTrue(self.api.draft["prerelease"])
         self.assertEqual(self.api.draft["make_latest"], "false")
         self.assertEqual(len(self.api.draft["assets"]), len(r.FILES) + 1)
@@ -143,10 +144,10 @@ class ReleaseTest(unittest.TestCase):
         r.stage(self.artifacts, self.output)
         self.api.draft = {"draft": True, "tag_name": "1.2.3", "body": "user-owned"}
         with self.assertRaises(ValueError):
-            r.publish("1.2.3", COMMIT, self.output, self.api, signed=True)
+            r.publish("1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.api.commit = "b" * 40
         with self.assertRaises(ValueError):
-            r.publish("1.2.3", COMMIT, self.output, self.api, signed=True)
+            r.publish("1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertFalse(self.api.writes)
 
     def test_remote_mismatch_or_late_tag_move_leaves_draft(self):
@@ -164,7 +165,7 @@ class ReleaseTest(unittest.TestCase):
                 return result
 
             with self.subTest(failure=failure), self.assertRaises(ValueError):
-                r.publish("v1.2.3", COMMIT, self.output, interfere, signed=True)
+                r.publish("v1.2.3", COMMIT, self.output, interfere, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
             self.assertTrue(api.draft["draft"])
             self.assertNotIn(("PATCH", "releases/123"), api.writes)
 
@@ -185,7 +186,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_configured_signing_note(self):
         r.stage(self.artifacts, self.output)
-        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
+        r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertNotIn("临时开发签名", self.api.draft["body"])
         self.assertIn("固定签名", self.api.draft["body"])
         self.assertIn("7-8", self.api.draft["body"])
@@ -231,6 +232,58 @@ class ReleaseTest(unittest.TestCase):
                   ("KEYSTORE_BASE64", "KEY_ALIAS", "STORE_PASSWORD", "KEY_PASSWORD", "LINEAGE_BASE64")}
         with self.assertRaisesRegex(ValueError, "lineage"):
             sign_android.configuration(config)
+
+    def test_publication_requires_the_exact_output_of_the_windows_signing_step(self):
+        r.stage(self.artifacts, self.output)
+        original = r.sha(self.output / r.PLAYER)
+        with self.assertRaisesRegex(ValueError, "Windows package"):
+            r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True)
+        (self.output / r.PLAYER).write_bytes(b"replacement")
+        r.write_checksums(self.output)
+        with self.assertRaisesRegex(ValueError, "Windows package"):
+            r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=original)
+        self.assertFalse(self.api.writes)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required only on signing runners")
+    def test_windows_sign_and_verify_real_inventory_with_disposable_key(self):
+        key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "RSA",
+                                       "-pkeyopt", "rsa_keygen_bits:3072"], stderr=subprocess.DEVNULL)
+        pin = subprocess.check_output(["openssl", "rsa", "-noout", "-modulus"],
+                                      input=key).decode().strip().split("=", 1)[1]
+        public = self.root / "public.pem"
+        public.write_bytes(subprocess.check_output(["openssl", "rsa", "-pubout"],
+                                                    input=key, stderr=subprocess.DEVNULL))
+        archive = self.root / r.PLAYER
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(maintenance.PREFIX + maintenance.HELPER, b"sample")
+            z.writestr(maintenance.PREFIX + "data/app.so", b"application")
+            body = maintenance.inventory(z, "0.9.7", pin)
+            z.writestr(maintenance.PREFIX + maintenance.INVENTORY, body)
+        with patch.dict(os.environ, {"CINEISLE_WINDOWS_RSA_MODULUS": pin,
+                                     "CINEISLE_WINDOWS_KEY_BASE64": base64.b64encode(key).decode()}):
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                maintenance.sign(archive, "0.9.8")
+            maintenance.sign(archive, "0.9.7")
+        with zipfile.ZipFile(archive) as z:
+            signature = self.root / "maintenance.sig"
+            signature.write_bytes(z.read(maintenance.PREFIX + maintenance.SIGNATURE))
+            self.assertEqual(signature.stat().st_size, 384)
+        command = ["openssl", "dgst", "-sha256", "-verify", str(public), "-signature", str(signature)]
+        for data, valid in [(body, True), (body + b"unexpected", False)]:
+            result = subprocess.run(command, input=data, capture_output=True)
+            self.assertEqual(result.returncode == 0, valid)
+
+    def test_windows_inventory_never_includes_plugins_or_downloads(self):
+        for name in ('plugins/user.json', 'download/cache', '../extra', 'data/../extra'):
+            with self.subTest(name=name), zipfile.ZipFile(self.root / 'bad.zip', 'w') as archive:
+                archive.writestr('CineIsle/' + name, b'not program data')
+                with self.assertRaises(ValueError):
+                    maintenance.inventory(archive, '1.0.0', '')
+
+    def test_windows_signing_requires_public_pin(self):
+        with patch.dict(os.environ, {'CINEISLE_WINDOWS_RSA_MODULUS': ''}):
+            with self.assertRaisesRegex(ValueError, 'public key'):
+                maintenance.sign(self.output / r.PLAYER, '1.0.0')
 
     def test_manual_run_cannot_publish_even_when_dispatched_from_a_tag(self):
         env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",

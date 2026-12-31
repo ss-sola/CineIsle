@@ -1,0 +1,40 @@
+{
+  "manifest": {
+    "apiVersion": 1,
+    "id": "us.joyer.web",
+    "name": "悦播影视",
+    "version": "1.0.0",
+    "type": "web",
+    "baseUrl": "https://joyer.us/",
+    "search": {
+      "path": "/index.php/vod/search/wd/",
+      "queryKey": "wd",
+      "mode": "document"
+    },
+    "detail": {
+      "prefix": "/index.php/vod/detail/id/"
+    },
+    "play": {
+      "kind": "media",
+      "prefix": "/index.php/vod/play/id/"
+    },
+    "capabilities": ["search", "detail", "play"]
+  },
+  "rules": {
+    "card": ".module-card-item-title a[href]",
+    "link": ".module-card-item",
+    "name": ".module-card-item-title a",
+    "cover": ".module-item-pic img",
+    "remark": ".module-item-note",
+    "heading": "h1",
+    "poster": ".module-info-poster img",
+    "description": ".module-info-introduction-content",
+    "episode": "a.module-play-list-link[href]",
+    "labelFromText": true,
+    "episodePath": "/index.php/vod/play/id/{video}/sid/{line}/nid/{episode}.html",
+    "searchSuffix": ".html",
+    "detailSuffix": ".html",
+    "preferredLine": "4",
+    "documentPlayback": "playerJson"
+  }
+}

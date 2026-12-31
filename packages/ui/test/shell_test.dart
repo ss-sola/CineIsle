@@ -351,6 +351,22 @@ class _ProbeHost extends _Host {
   }
 }
 
+class _SourceTestHost extends _ProbeHost {
+  int runs = 0;
+  Map<String, double> results = const {};
+  @override
+  bool canTestAllSources = true;
+  @override
+  Map<String, double> sourceScores = const {};
+  @override
+  Future<void> testAllSources(BuildContext context) async {
+    runs++;
+    if (error != null) throw StateError(error!);
+    sourceScores = results;
+    notifyListeners();
+  }
+}
+
 class _TapHost extends _Host {
   final gate = Completer<void>();
   int opens = 0;
@@ -1176,6 +1192,59 @@ void main() {
     const Size(760, 500),
     const Size(1280, 720),
   ]) {
+    testWidgets('search cards stay fixed while providers scroll at $size', (
+      t,
+    ) async {
+      final app = _ProbeHost();
+      await _boot(t, host: app, size: size);
+      await _search(t, '海岸');
+      app.streams.single.add(
+        const UiSearchGroup(
+          sourceId: 'a',
+          items: [
+            _v,
+            UiVideo(sourceId: 'a', videoId: 'second', title: '海岸来信'),
+            UiVideo(sourceId: 'a', videoId: 'other', title: '海岸来信 第二季'),
+          ],
+        ),
+      );
+      await t.pump();
+      await t.pump();
+      final card = _id('match-card-海岸来信');
+      final height = t.getSize(card).height;
+      app.streams.single.add(
+        UiSearchGroup(
+          sourceId: 'b',
+          items: [
+            for (var i = 0; i < 12; i++)
+              UiVideo(sourceId: 'b', videoId: 'v$i', title: '海岸来信'),
+          ],
+        ),
+      );
+      await app.streams.single.close();
+      await t.pumpAndSettle();
+      expect(t.getSize(card).height, height);
+      expect(t.getSize(_id('match-card-海岸来信第二季')).height, height);
+      final list = _id('match-sources-海岸来信');
+      await t.ensureVisible(list);
+      await t.pumpAndSettle();
+      final fixed = [
+        card,
+        _id('poster-a-42'),
+        _id('compare-a-42'),
+        find.text('海岸来信').first,
+      ];
+      final before = fixed.map(t.getTopLeft).toList();
+      final first = t.getTopLeft(_id('caption-a-42'));
+      await t.drag(list, const Offset(0, -380));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(_id('caption-a-42')).dy, lessThan(first.dy));
+      expect(fixed.map(t.getTopLeft), orderedEquals(before));
+      await t.ensureVisible(_id('caption-b-v11'));
+      await t.pumpAndSettle();
+      expect(_id('caption-b-v11').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
     testWidgets(
       'two matching search results compare in place and show their own measured times at $size',
       (t) async {
@@ -1955,6 +2024,92 @@ void main() {
       expect(c.actions.single, UiDownloadAction.play);
     },
   );
+  testWidgets('one-click test ranks only the management list by valid times', (
+    t,
+  ) async {
+    const ids = 'abcdefghi';
+    final app = _SourceTestHost()
+      ..sources = [
+        for (final id in ids.split(''))
+          UiSource(
+            id: id,
+            name: '片源$id',
+            domain: '$id.example.org',
+            enabled: id != 'b' && id != 'h',
+          ),
+      ]
+      ..results = const {
+        'b': 1,
+        'c': 15000.1,
+        'd': double.nan,
+        'e': 15000,
+        'f': -1,
+        'g': double.infinity,
+        'i': 15000,
+      };
+    await _boot(t, host: app, size: const Size(1280, 800));
+    await _press(t, _nav('sources'));
+    void expectOrder(String order) {
+      expect(t.widgetList<Switch>(find.byType(Switch)).map((s) => s.key), [
+        for (final id in order.split('')) ValueKey('source-$id'),
+      ]);
+    }
+
+    expectOrder('acdefgibh');
+    await _press(t, _id('test-all'));
+    expect(app.runs, 1);
+    expectOrder('eicadfgbh');
+    expect(app.sources.map((s) => s.id).join(), ids);
+    expect(find.text('综合 15.000 秒'), findsNWidgets(2));
+    expect(find.text('综合 15.0001 秒'), findsOneWidget);
+    await _press(t, _id('source-e'));
+    expectOrder('icadfgbeh');
+    expect(find.textContaining('综合 '), findsNWidgets(2));
+    app.sourceScores = const {};
+    app.notifyListeners();
+    await t.pumpAndSettle();
+    expectOrder('acdfgibeh');
+    expect(find.textContaining('综合 '), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('one-click test fits narrow screens and guards host errors', (
+    t,
+  ) async {
+    t.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final app = _SourceTestHost()..error = 'private-token';
+    await _boot(t, host: app, size: const Size(320, 640));
+    await _press(t, _nav('sources'));
+    expect(find.text('添加片源'), findsOneWidget);
+    expect(find.text('一键测速'), findsOneWidget);
+    await _press(t, _id('test-all'));
+    expect(app.runs, 1);
+    expect(find.text('暂时无法使用，请稍后再试'), findsOneWidget);
+    expect(find.textContaining('private-token'), findsNothing);
+    app.canTestAllSources = false;
+    app.notifyListeners();
+    await t.pumpAndSettle();
+    expect(_id('test-all'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('one-click test requires at least one enabled source', (t) async {
+    final app = _SourceTestHost()..sources = [];
+    await _boot(t, host: app, size: const Size(320, 568));
+    await _press(t, _nav('sources'));
+    final test = _id('test-all');
+    expect(t.widget<OutlinedButton>(test).onPressed, isNull);
+    app.sources = [_a];
+    await app.setSourceEnabled('a', false);
+    await t.pumpAndSettle();
+    expect(t.widget<OutlinedButton>(test).onPressed, isNull);
+    await _press(t, _id('source-a'));
+    await _press(t, test);
+    expect(app.runs, 1);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'source switch excludes unavailable records and no score placeholder appears',
     (t) async {

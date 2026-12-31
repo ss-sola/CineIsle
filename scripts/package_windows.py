@@ -5,12 +5,15 @@ browser profile, transfer, database or key is ever copied into the archives.
 """
 import argparse
 import hashlib
+import re
 from pathlib import Path
 import zipfile
 
 if __package__:
+    from .windows_maintenance import add_helper
     from .package_plugins import package_plugins, selected_plugins
 else:
+    from windows_maintenance import add_helper
     from package_plugins import package_plugins, selected_plugins
 
 REPO = Path(__file__).resolve().parents[1]
@@ -64,6 +67,10 @@ def package(output):
             out.write(REPO / notice, "CineIsle/" + notice)
         out.write(ephemeral / ".plugin_symlinks/flutter_inappwebview_windows/LICENSE",
                   "CineIsle/third_party/flutter_inappwebview_windows-LICENSE.txt")
+        version = re.search(r'^version: ([^+\s]+)', (APP / 'pubspec.yaml').read_text('utf8'), re.M)[1]
+    # Reopen after central-directory normalization of Windows separators.
+    with zipfile.ZipFile(player.with_suffix('.tmp'), 'a', zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+        add_helper(out, version)
     temp = player.with_suffix(".tmp")
     with zipfile.ZipFile(temp) as archive:
         if archive.testzip() is not None:

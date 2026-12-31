@@ -714,6 +714,20 @@ class _Sources extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sources = app.sources;
+    final scores = app.sourceScores;
+    double? scoreOf(UiSource source) {
+      final ms = scores[source.id];
+      return source.enabled && ms != null && ms.isFinite && ms >= 0 ? ms : null;
+    }
+
+    // Keep the host's search order intact and break ties by original index.
+    final ranked = sources.indexed.toList()
+      ..sort((a, b) {
+        if (a.$2.enabled != b.$2.enabled) return a.$2.enabled ? -1 : 1;
+        final left = scoreOf(a.$2) ?? double.infinity;
+        final right = scoreOf(b.$2) ?? double.infinity;
+        return left == right ? a.$1.compareTo(b.$1) : left.compareTo(right);
+      });
     final list = Column(
       children: [
         if (app.invalidPluginCount > 0)
@@ -727,11 +741,12 @@ class _Sources extends StatelessWidget {
             icon: Icons.layers_outlined,
             hint: '添加插件后，就可以在首页搜索影片。',
           ),
-        for (final source in sources)
+        for (final (_, source) in ranked)
           Padding(
+            key: ValueKey(source.id),
             padding: const EdgeInsets.only(bottom: 12),
             child: _SourceSwitch(
-              key: ValueKey(source.id),
+              scoreMs: scoreOf(source),
               openCatalog: () => openCatalog(source),
               app: app,
               source: source,
@@ -794,19 +809,46 @@ class _Sources extends StatelessWidget {
         ],
       ),
     );
+    final actions = Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (app.canTestAllSources)
+          OutlinedButton.icon(
+            key: const Key('test-all'),
+            onPressed: sources.any((s) => s.enabled)
+                ? () => _guard(context, () => app.testAllSources(context))
+                : null,
+            icon: const Icon(Icons.speed_rounded, size: 20),
+            label: const Text('一键测速'),
+          ),
+        if (app.canInstall)
+          FilledButton.icon(
+            onPressed: () => _guard(context, () => app.installSource(context)),
+            icon: const Icon(Icons.add, size: 20),
+            label: const Text('添加片源'),
+          ),
+      ],
+    );
     return Column(
       children: [
-        _Heading(
-          '片源管理',
-          first: true,
-          end: !app.canInstall
-              ? null
-              : FilledButton.icon(
-                  onPressed: () =>
-                      _guard(context, () => app.installSource(context)),
-                  icon: const Icon(Icons.add, size: 20),
-                  label: const Text('添加片源'),
-                ),
+        LayoutBuilder(
+          builder: (context, size) {
+            if (actions.children.isNotEmpty &&
+                (size.maxWidth < 440 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 18)) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const _Heading('片源管理', first: true),
+                  actions,
+                  const SizedBox(height: 12),
+                ],
+              );
+            }
+            return _Heading('片源管理', first: true, end: actions);
+          },
         ),
         LayoutBuilder(
           builder: (context, size) {
@@ -892,11 +934,12 @@ class _Monogram extends StatelessWidget {
 
 class _SourceSwitch extends StatefulWidget {
   const _SourceSwitch({
-    super.key,
     required this.app,
     required this.source,
+    required this.scoreMs,
     required this.openCatalog,
   });
+  final double? scoreMs;
   final VoidCallback openCatalog;
   final CineIsleController app;
   final UiSource source;
@@ -1008,6 +1051,10 @@ class _SourceSwitchState extends State<_SourceSwitch> {
                                     ),
                                   ),
                                 ),
+                              ),
+                            if (widget.scoreMs case final ms?)
+                              _Badge(
+                                '综合 ${(ms / 1000).toStringAsFixed(ms % 1 == 0 ? 3 : 4)} 秒',
                               ),
                             if (label != null && label.isNotEmpty)
                               _Badge(label),

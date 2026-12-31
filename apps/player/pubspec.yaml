@@ -1,7 +1,7 @@
 name: cineisle
 description: A cross-platform source-based video player.
 publish_to: none
-version: 0.9.6+18
+version: 0.9.7+19
 environment:
   sdk: '>=3.13.0 <4.0.0'
 resolution: workspace
@@ -32,9 +32,10 @@ dependencies:
   window_manager: ^0.5.1
   connectivity_plus: ^6.1.4
   sqlite3_flutter_libs: ^0.5.39
+  crypto: ^3.0.6
+  pub_semver: ^2.2.1
 dev_dependencies:
   flutter_inappwebview_windows: ^0.6.0
-  crypto: ^3.0.6
   flutter_test:
     sdk: flutter
 flutter:

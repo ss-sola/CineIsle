@@ -1,0 +1,199 @@
+import 'dart:io';
+
+import 'package:cineisle/src/app_updates.dart';
+import 'package:cineisle/src/release_feed.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pub_semver/pub_semver.dart';
+
+Map<String, Object> _release(
+  String tag, {
+  bool draft = false,
+  bool preview = false,
+}) => {
+  'tag_name': tag,
+  'draft': draft,
+  'prerelease': preview,
+  'published_at': '2026-10-10T12:00:00Z',
+  'body': '## 新增功能\n- 提升搜索速度\n<!-- internal -->',
+  'assets': [
+    {
+      'name': windowsAsset,
+      'size': 3,
+      'state': 'uploaded',
+      'digest': 'sha256:${sha256.convert([1, 2, 3])}',
+      'browser_download_url':
+          'https://github.com/$repository/releases/download/$tag/$windowsAsset',
+    },
+  ],
+};
+
+class _Feed extends ReleaseFeed {
+  String tag = 'v0.10.0';
+  int calls = 0;
+  @override
+  Future<List<AppRelease>> fetch(String? name, bool previews) async {
+    calls++;
+    return parseReleases([_release(tag)], name, previews: previews);
+  }
+}
+
+class _Desktop extends UpdatePlatform {
+  @override
+  bool get portable => true;
+  @override
+  bool get managed => true;
+  @override
+  bool get acceptsUpdates => true;
+  @override
+  Future<Version> installed() async => Version.parse('0.9.6');
+}
+
+void main() {
+  test('release channels use SemVer and only exact official attachments', () {
+    final input = [
+      _release('0.9.2'),
+      _release('v0.10.0'),
+      _release('v2.0.0', draft: true),
+      _release('v1.0.0-rc.1', preview: true),
+      _release('v1/../test'),
+    ];
+    final stable = parseReleases(input, windowsAsset, previews: false);
+    expect(stable.map((r) => r.version.toString()), ['0.10.0', '0.9.2']);
+    expect(stable.first.notes, '新增功能\n- 提升搜索速度');
+    expect(stable.first.asset!.bytes, 3);
+    expect(
+      parseReleases(
+        input,
+        windowsAsset,
+        previews: true,
+      ).first.version.isPreRelease,
+      isTrue,
+    );
+    final files = input[1]['assets'] as List;
+    (files.first as Map)['browser_download_url'] = 'https://evil.example/x';
+    expect(
+      parseReleases(input, windowsAsset, previews: false).first.asset,
+      isNull,
+    );
+    for (final url in [
+      'http://objects.githubusercontent.com/x',
+      'https://objects.githubusercontent.com.example.org/x',
+      'https://user@objects.githubusercontent.com/x',
+      'file:///test',
+    ]) {
+      expect(allowedReleaseRedirect(Uri.parse(url)), isFalse);
+    }
+    expect(
+      allowedReleaseRedirect(
+        Uri.parse('https://release-assets.githubusercontent.com/download'),
+      ),
+      isTrue,
+    );
+  });
+  test('select four distribution variants only', () {
+    for (final abi in ['arm64-v8a', 'x86_64']) {
+      expect(androidAsset(27, abi), 'CineIsle-Android-7-8-$abi.apk');
+      expect(androidAsset(28, abi), 'CineIsle-Android-$abi.apk');
+    }
+    expect(androidAsset(35, 'x86'), isNull);
+    expect(androidAsset(23, 'arm64-v8a'), isNull);
+  });
+  test(
+    'only verified packages survive truncation, cancellation or corruption',
+    () async {
+      final folder = await Directory.systemTemp.createTemp('cine-update-');
+      addTearDown(() => folder.delete(recursive: true));
+      final asset = parseReleases(
+        [_release('v1.0.0')],
+        windowsAsset,
+        previews: false,
+      ).single.asset!;
+      for (final chunk in [
+        [1],
+        [1, 2, 4],
+        [1, 2, 3, 4],
+      ]) {
+        await expectLater(
+          saveVerified(Stream.value(chunk), asset, folder, (_) {}),
+          throwsA(isA<UpdateFailure>()),
+        );
+        expect(folder.listSync(), isEmpty);
+      }
+      await expectLater(
+        saveVerified(
+          Stream.error(const SocketException('cancel')),
+          asset,
+          folder,
+          (_) {},
+        ),
+        throwsA(isA<SocketException>()),
+      );
+      expect(folder.listSync(), isEmpty);
+      final file = await saveVerified(
+        Stream.fromIterable([
+          [1],
+          [2, 3],
+        ]),
+        asset,
+        folder,
+        (_) {},
+      );
+      expect(await file.readAsBytes(), [1, 2, 3]);
+    },
+  );
+  testWidgets(
+    'announcement, skip, manual override, no downgrade, disabled startup',
+    (t) async {
+      final feed = _Feed();
+      Map? saved;
+      final service = AppUpdates(
+        feed: feed,
+        platform: _Desktop(),
+        save: (v) => saved = v,
+        close: () async {},
+        available: () => true,
+      );
+      addTearDown(service.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: UpdateSettings(service)),
+          ),
+        ),
+      );
+      final context = t.element(find.byType(UpdateSettings));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      service.check(context, onLaunch: true);
+      await t.pumpAndSettle();
+      expect(find.text('发现新版本 v0.10.0'), findsOneWidget);
+      expect(find.textContaining('提升搜索速度'), findsOneWidget);
+      await t.tap(find.text('跳过此版本'));
+      await t.pumpAndSettle();
+      expect(saved?['skip'], '0.10.0');
+      await service.check(context, onLaunch: true);
+      await t.pumpAndSettle();
+      expect(find.text('立即更新'), findsNothing);
+      await t.tap(find.text('检查更新'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('稍后提醒'));
+      await t.pumpAndSettle();
+      feed.tag = 'v0.9.2';
+      await service.check(context, onLaunch: true);
+      await t.pumpAndSettle();
+      expect(service.newer, isNull);
+      await t.tap(find.text('启动时检查更新'));
+      await t.pumpAndSettle();
+      expect(saved?['startup'], false);
+      final count = feed.calls;
+      await service.check(context, onLaunch: true);
+      expect(feed.calls, count);
+      await t.tap(find.text('卸载映屿'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('保留插件'), findsOneWidget);
+      await t.tap(find.text('取消'));
+      await t.pumpAndSettle();
+    },
+  );
+}

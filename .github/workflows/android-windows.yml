@@ -15,6 +15,7 @@ on:
       - 'pubspec.*'
       - 'scripts/qa/**'
       - 'scripts/package_windows.py'
+      - 'scripts/windows_maintenance.py'
       - 'scripts/release.py'
       - 'scripts/sign_android.py'
       - '.github/workflows/release.yml'
@@ -32,6 +33,7 @@ on:
       - 'pubspec.*'
       - 'scripts/qa/**'
       - 'scripts/package_windows.py'
+      - 'scripts/windows_maintenance.py'
       - 'scripts/release.py'
       - 'scripts/sign_android.py'
       - '.github/workflows/release.yml'
@@ -183,6 +185,7 @@ jobs:
           flutter build windows --release --no-pub --target=lib/main.dart
       - name: Package desktop executable and standalone plugins
         env:
+          CINEISLE_WINDOWS_RSA_MODULUS: ${{ vars.CINEISLE_WINDOWS_RSA_MODULUS }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         shell: pwsh
         run: |
