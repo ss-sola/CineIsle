@@ -13,16 +13,34 @@ def git(*args, check=True):
     return subprocess.run(["git", *args], text=True, stdout=subprocess.PIPE, check=check)
 
 
-def cleanup(event):
-    pr = event["pull_request"]
+def read_pr(event, trigger, run_ref):
+    if run_ref != f"refs/heads/{DEVELOPMENT}":
+        raise ValueError("Cleanup must run on dev/master")
+    if trigger == "pull_request" and event.get("action") == "closed":
+        return event["pull_request"]
+    if trigger != "workflow_dispatch":
+        raise ValueError("Unexpected cleanup event")
+
+    number = event["inputs"]["pr_number"]
+    if not re.fullmatch("[1-9][0-9]*", number):
+        raise ValueError("Expected a positive PR number")
+    repo = event["repository"]["full_name"]
+    pr = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/pulls/{number}"]))
+    if pr["number"] != int(number):
+        raise ValueError("Unexpected PR returned by GitHub")
+    return pr
+
+
+def cleanup(event, trigger, run_ref):
+    pr = read_pr(event, trigger, run_ref)
     head, base = pr["head"], pr["base"]
     branch, sha = head["ref"], head["sha"]
     repo = event["repository"]["id"]
-    if (event["action"] != "closed" or pr.get("merged") is not True
+    if (pr["state"] != "closed" or pr.get("merged") is not True
             or base["ref"] != DEVELOPMENT or base["repo"]["id"] != repo
             or (head.get("repo") or {}).get("id") != repo
             or not branch.startswith("feature/") or branch.casefold() == "feature/test"):
-        return "Not a merged feature branch of this repository. Nothing to do."
+        return "Protected or ineligible branch. Nothing to do."
 
     ref = f"refs/heads/{branch}"
     git("check-ref-format", ref)
@@ -46,6 +64,5 @@ def cleanup(event):
 
 
 if __name__ == "__main__":
-    if os.environ["GITHUB_EVENT_NAME"] != "pull_request_target":
-        raise SystemExit("Expected a pull_request_target event")
-    print(cleanup(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf8"))))
+    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf8"))
+    print(cleanup(payload, os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]))
