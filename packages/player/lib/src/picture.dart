@@ -263,6 +263,7 @@ vec4 hook() {
     final native = _player.platform;
     if (_closed || native is! kit.NativePlayer) return null;
     try {
+      // mpv reports VO drops here. Decoder drops use decoder-frame-drop-count.
       return int.tryParse(await native.getProperty('frame-drop-count'));
     } catch (_) {
       return null;

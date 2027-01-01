@@ -174,9 +174,16 @@ class MediaKitBackend extends PlaybackBackend {
 
   @override
   Widget buildSurface() {
+    final output = picture;
+    final separateSubtitles =
+        output is TexturePicture &&
+        !(_player.platform?.configuration.libass ?? false);
     final video = mk.Video(
       controller: _video,
       controls: mk.NoVideoControls,
+      subtitleViewConfiguration: mk.SubtitleViewConfiguration(
+        visible: !separateSubtitles,
+      ),
       // The route is the sole owner of orientation. Disposing the outgoing
       // video must not reset the orientation of an incoming episode.
       onEnterFullscreen: () async {},
@@ -185,7 +192,19 @@ class MediaKitBackend extends PlaybackBackend {
       pauseUponEnteringBackgroundMode: false,
       resumeUponEnteringForegroundMode: false,
     );
-    return picture?.wrap(video) ?? video;
+    final filtered = output?.wrap(video) ?? video;
+    if (!separateSubtitles) return filtered;
+    // Keep Flutter subtitles outside the texture filter, including on pause.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        filtered,
+        mk.SubtitleView(
+          controller: _video,
+          configuration: const mk.SubtitleViewConfiguration(),
+        ),
+      ],
+    );
   }
 
   @override

@@ -117,6 +117,14 @@ CineIsle-Android-arm64-v8a.apk
       );
       expect(find.text('本地图片'), findsOneWidget);
       expect(find.byType(Image), findsNothing);
+      final list = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(ListView),
+      );
+      final oldHeight = t.getSize(list).height;
+      t.view.physicalSize = const Size(480, 530);
+      await t.pumpAndSettle();
+      expect(t.getSize(list).height, lessThan(oldHeight));
       expect(t.takeException(), isNull);
       await t.tap(find.text('关闭'));
       await t.pumpAndSettle();

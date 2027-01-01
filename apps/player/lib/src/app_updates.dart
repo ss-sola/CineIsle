@@ -170,7 +170,7 @@ class AppUpdates extends ChangeNotifier {
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => history
+        builder: (context) => history
             ? AlertDialog(
                 title: const Text('更新记录'),
                 content: SizedBox(
