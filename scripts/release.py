@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -130,6 +131,9 @@ def find_release(api, tag):
 
 
 def check_tag(api, tag, commit):
+    master = api("GET", "git/ref/heads/master")["object"]
+    if master["type"] != "commit" or master["sha"] != commit:
+        raise ValueError("Release tags must point at the current master commit")
     obj = api("GET", f"git/ref/tags/{tag}")["object"]
     while obj["type"] == "tag":  # Annotated tags point to tag objects.
         obj = api("GET", "git/tags/" + obj["sha"])["object"]
@@ -208,6 +212,12 @@ if __name__ == "__main__":
         version(tag)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
             print("tag=" + tag, file=output)
+    elif command == "check-tag":
+        version(tag)
+        if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/tags/" + tag:
+            raise ValueError("Release checks require a tag push")
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        check_tag(github, tag, commit)
     elif command == "set-version":
         set_version(tag)
     elif command == "stage":

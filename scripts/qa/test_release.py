@@ -21,6 +21,7 @@ COMMIT = "a" * 40
 class FakeGitHub:
     def __init__(self):
         self.commit = COMMIT
+        self.master = COMMIT
         self.draft = None
         self.writes = []
         self.annotated = False
@@ -28,6 +29,8 @@ class FakeGitHub:
 
     def __call__(self, method, path, data=None):
         if method == "GET":
+            if path == "git/ref/heads/master":
+                return {"object": {"type": "commit", "sha": self.master}}
             if path.startswith("git/ref/tags/"):
                 if self.annotated:
                     return {"object": {"type": "tag", "sha": "tag123"}}
@@ -150,9 +153,17 @@ class ReleaseTest(unittest.TestCase):
             r.publish("1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertFalse(self.api.writes)
 
-    def test_remote_mismatch_or_late_tag_move_leaves_draft(self):
+    def test_tag_outside_master_cannot_create_a_draft(self):
         r.stage(self.artifacts, self.output)
-        for failure in ("checksum", "tag"):
+        self.api.master = "b" * 40
+        with self.assertRaisesRegex(ValueError, "master"):
+            r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True,
+                      windows_sha256=r.sha(self.output / r.PLAYER))
+        self.assertFalse(self.api.writes)
+
+    def test_remote_mismatch_or_late_ref_move_leaves_draft(self):
+        r.stage(self.artifacts, self.output)
+        for failure in ("checksum", "tag", "master"):
             api = FakeGitHub()
 
             def interfere(method, path, data=None):
@@ -160,6 +171,8 @@ class ReleaseTest(unittest.TestCase):
                 if method == "POST" and isinstance(data, Path):
                     if failure == "checksum":
                         api.draft["assets"][0]["digest"] = "wrong"
+                    elif failure == "master":
+                        api.master = "b" * 40
                     else:
                         api.commit = "b" * 40
                 return result

@@ -60,19 +60,36 @@
 
 开发中的测试包可从 [Android 和 Windows 构建记录](https://github.com/ss-sola/CineIsle/actions/workflows/android-windows.yml) 下载，保留 7 天。只需插件时也可以运行 `python scripts/package_plugins.py --output out`。
 
+## 分支与合并
+
+默认分支是 `dev/master`。新功能使用 `feature/*`，修复使用常驻分支 `feature/test`。两个长期分支均禁止直接推送、强制推送和删除。仓库的 [GitHub 规则集](https://github.com/ss-sola/CineIsle/settings/rules) 要求通过以下检查。
+
+| PR 目标 | 要求 | 合并方式 |
+| --- | --- | --- |
+| `dev/master` | `CineIsle / lint, test, types and build`，一次审批，新提交使旧审批失效 | 建议 Merge commit，也允许 Squash 和 Rebase |
+| `master` | 同一项 CI 检查，加上 `release-source` 确认来自本仓库的 `dev/master` | 仅 Squash and merge |
+
+[PR verification](.github/workflows/verify.yml) 汇总 Dart 静态分析、TypeScript 契约检查、测试、发布计划及 Android、Windows、macOS、iOS 构建。文档 PR 也会运行。管理员仅可在开发 PR 中豁免审批，仍需通过 CI。仓库允许按 PR 启用自动合并，保持全局自动删除分支关闭。
+
+[分支清理](.github/workflows/branch-hygiene.yml) 只删除本仓库已合入 `dev/master` 的普通 `feature/*` 远端分支。分支头必须与合入时一致，且原提交已包含在远端 `dev/master` 中。若分支有新提交，或 Squash、Rebase 后无法确认祖先关系，保留分支供人工核对。始终保留本地和远端的 `feature/test`。
+
+本地清理时，先切回 `dev/master`，运行 `git fetch origin --prune` 和 `git merge --ff-only origin/dev/master`。用 `git branch --merged origin/dev/master --list 'feature/*'` 确认本次 PR 的分支在列表中，再用 `git branch -d feature/分支名` 删除该分支。
+
 ## 发布版本
 
-将版本标签推送到包含 [Release 工作流](https://github.com/ss-sola/CineIsle/actions/workflows/release.yml) 的提交。以发布 0.9.7 为例，在目标提交上运行以下命令。
+从本仓库的 `dev/master` 向 `master` 发起发布 PR。检查通过后用 **Squash and merge** 合并，每次发布只在 `master` 上增加一条提交。合并不会自动打标签。以下命令以新版本 0.9.8 为例，确认 `origin/master` 指向刚合入的发布提交后再推送标签。
 
 ```sh
-git tag -a v0.9.7 -m "CineIsle 0.9.7"
-git push origin v0.9.7
+git fetch origin master
+git log -1 --oneline origin/master
+git tag -a v0.9.8 origin/master -m "CineIsle 0.9.8"
+git push origin refs/tags/v0.9.8
 ```
 
-- 支持 `v0.9.7` 或 `0.9.7`。同一版本只推送其中一种。`v0.9.7-rc.1` 等带预发布后缀的标签会发布为 Pre-release，不替换最新正式版。
+- [Release 工作流](https://github.com/ss-sola/CineIsle/actions/workflows/release.yml) 要求标签指向当前 `master` 顶端。支持 `v0.9.8` 或 `0.9.8`。同一版本只推送其中一种。`v0.9.8-rc.1` 等带预发布后缀的标签会发布为 Pre-release，不替换最新正式版。
 - 标签确定应用版本名。Android Release 的基础 `versionCode` 采用 `10000 + Release 工作流的运行序号`，由 Flutter 加上架构偏移。同一次作业重跑保留序号，新发布序号递增。请勿重置该工作流计数器。Windows 保留 `pubspec.yaml` 中的构建号。
 - Android 和 Windows 分别构建并测试。两端插件内容一致，Android 签名、Windows 更新清单签名、版本和附件校验都通过后，上传到草稿。复核远端 SHA-256 与标签提交后再公开。重复执行不会替换已公开版本。
-- 在 Actions 的 Release 页面选择 Run workflow 默认为普通演练。需要验证固定签名时，只能在 `main` 分支上留空 `preview_tag` 并勾选 `verify_signing`。检查 `CineIsle-Release` 产物即可。两类手动运行都不创建标签或 Release。
+- 在 Actions 的 Release 页面选择 Run workflow 默认为普通演练。需要验证固定签名时，只能在 `master` 分支上留空 `preview_tag` 并勾选 `verify_signing`。检查 `CineIsle-Release` 产物即可。两类手动运行都不创建标签或 Release。
 
 ### 应用更新与卸载
 

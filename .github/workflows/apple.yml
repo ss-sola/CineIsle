@@ -1,5 +1,6 @@
 name: Apple
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       platform:
@@ -13,17 +14,8 @@ on:
         default: macos-26-intel
         options: [macos-26-intel, macos-26]
   push:
-    branches: [main]
+    branches: [dev/master, master]
     tags: ['v[0-9]*.[0-9]*.[0-9]*', '[0-9]*.[0-9]*.[0-9]*']
-    paths:
-      - '.github/workflows/apple.yml'
-      - 'apps/player/**'
-      - 'packages/**'
-      - 'pubspec.*'
-      - 'scripts/qa/apple*'
-      - 'plugins/**'
-      - '!plugins/**/*.md'
-  pull_request:
     paths:
       - '.github/workflows/apple.yml'
       - 'apps/player/**'
@@ -75,7 +67,10 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 "$GITHUB_WORKSPACE/scripts/release.py" set-version
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/release.py" check-tag
+          python3 "$GITHUB_WORKSPACE/scripts/release.py" set-version
       - name: Prepare Flutter 3.50.4
         run: |
           set -euo pipefail

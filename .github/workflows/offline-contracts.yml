@@ -1,6 +1,7 @@
 name: CineIsle offline contracts
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Check SDK, local data and host sessions
-        run: node scripts/qa/offline.mjs
+      - name: Check SDK types, local data and host sessions
+        run: npm exec --yes --ignore-scripts --package=typescript@6.0.3 -- node scripts/qa/offline.mjs --types
       - name: Check speed and grant fixture generation
         run: node scripts/qa/parity.mjs --vectors-only
