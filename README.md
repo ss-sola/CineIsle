@@ -71,13 +71,19 @@
 
 [PR verification](.github/workflows/verify.yml) 汇总 Dart 静态分析、TypeScript 契约检查、测试、发布计划及 Android、Windows、macOS、iOS 构建。文档 PR 也会运行。管理员仅可在开发 PR 中豁免审批，仍需通过 CI。仓库允许按 PR 启用自动合并，保持全局自动删除分支关闭。
 
+公开仓库需要一条 [Actions 事件策略](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)。`Master source verification event` 仅允许 [release-source.yml](.github/workflows/release-source.yml) 使用 `pull_request_target`。该工作流从默认分支读取，仅检查 GitHub 提供的 PR 信息，不检出提交者的代码。规则集要求的作业名是 `release-source`，它还会向预合并提交报告 `CineIsle / master source` 状态。
+
 [分支清理](.github/workflows/branch-hygiene.yml) 只删除本仓库已合入 `dev/master` 的普通 `feature/*` 远端分支。分支头必须与合入时一致，且原提交已包含在远端 `dev/master` 中。若分支有新提交，或 Squash、Rebase 后无法确认祖先关系，保留分支供人工核对。始终保留本地和远端的 `feature/test`。
+
+自动清理由 `pull_request.closed` 触发。如果合并时未能执行，在 [Branch hygiene](https://github.com/ss-sola/CineIsle/actions/workflows/branch-hygiene.yml) 选择 Run workflow，指定 `dev/master` 并填写已合入的 PR 编号。补跑从 GitHub 重新读取 PR，执行相同的删除前检查。
 
 本地清理时，先切回 `dev/master`，运行 `git fetch origin --prune` 和 `git merge --ff-only origin/dev/master`。用 `git branch --merged origin/dev/master --list 'feature/*'` 确认本次 PR 的分支在列表中，再用 `git branch -d feature/分支名` 删除该分支。
 
 ## 发布版本
 
-从本仓库的 `dev/master` 向 `master` 发起发布 PR。检查通过后用 **Squash and merge** 合并，每次发布只在 `master` 上增加一条提交。合并不会自动打标签。以下命令以新版本 0.9.8 为例，确认 `origin/master` 指向刚合入的发布提交后再推送标签。
+从本仓库的 `dev/master` 向 `master` 发起发布 PR。检查通过后用 **Squash and merge** 合并，每次发布只在 `master` 上增加一条提交。合并不会自动打标签。后续发布如需同步共同祖先，可通过 Merge commit PR 将发布提交合回 `dev/master`。
+
+标签推送会执行其所指提交中的工作流。早期版本没有新的分支校验，切勿在旧提交上新建发布标签。以下命令以新版本 0.9.8 为例，确认 `origin/master` 指向刚合入的发布提交后再推送标签。
 
 ```sh
 git fetch origin master
