@@ -1,0 +1,53 @@
+name: Release plan
+
+on:
+  workflow_call:
+    inputs:
+      preview_tag:
+        type: string
+        default: ''
+      verify_signing:
+        type: boolean
+        default: false
+    outputs:
+      tag:
+        value: ${{ jobs.plan.outputs.tag }}
+      commit:
+        value: ${{ jobs.plan.outputs.commit }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Check version and release rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require the tag to point at the current master commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release.py check-tag
+      - name: Validate tag or preview version
+        id: version
+        env:
+          VERIFY_SIGNING: ${{ inputs.verify_signing }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.preview_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERIFY_SIGNING" == "true" && ("$GITHUB_REF" != "refs/heads/master" || -n "$RELEASE_TAG") ]]; then
+            echo 'Signed checks require master and an empty preview tag.' >&2
+            exit 1
+          fi
+          python3 scripts/release.py plan
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Test branch and release safeguards
+        run: python3 -m unittest scripts.qa.test_branch_hygiene scripts.qa.test_release

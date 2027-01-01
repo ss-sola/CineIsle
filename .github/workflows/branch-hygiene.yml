@@ -1,0 +1,35 @@
+name: Branch hygiene
+
+on:
+  pull_request_target:
+    branches: [dev/master]
+    types: [closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-hygiene-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup-merged-branches:
+    name: Clean up merged feature branches
+    if: >-
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      startsWith(github.event.pull_request.head.ref, 'feature/') &&
+      github.event.pull_request.head.ref != 'feature/test'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Only execute the protected development branch. Git needs its full ancestry.
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/dev/master
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Remove only the unchanged and merged remote head
+        run: python3 -I scripts/qa/branch_hygiene.py

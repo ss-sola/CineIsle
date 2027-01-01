@@ -12,7 +12,7 @@ on:
         type: string
         required: false
       verify_signing:
-        description: 'Sign a test bundle on main with the current version. Do not publish.'
+        description: 'Sign a test bundle on master with the current version. Do not publish.'
         type: boolean
         default: false
 
@@ -25,32 +25,11 @@ concurrency:
 
 jobs:
   plan:
-    name: Check version and release rules
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !github.event.deleted)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      commit: ${{ steps.version.outputs.commit }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Validate tag or preview version
-        id: version
-        env:
-          VERIFY_SIGNING: ${{ inputs.verify_signing }}
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.preview_tag }}
-        run: |
-          set -euo pipefail
-          if [[ "$VERIFY_SIGNING" == "true" && ("$GITHUB_REF" != "refs/heads/main" || -n "$RELEASE_TAG") ]]; then
-            echo 'Signed checks require main and an empty preview tag.' >&2
-            exit 1
-          fi
-          python3 scripts/release.py plan
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Test release safeguards
-        run: python3 -m unittest scripts.qa.test_release
+    uses: ./.github/workflows/release-plan.yml
+    with:
+      preview_tag: ${{ inputs.preview_tag || '' }}
+      verify_signing: ${{ inputs.verify_signing || false }}
 
   builds:
     needs: plan
@@ -80,12 +59,18 @@ jobs:
           name: CineIsle-Windows-and-plugins
           path: artifacts/CineIsle-Windows-and-plugins
       - run: python3 scripts/release.py stage
+      - name: Recheck the release commit before signing
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: python3 scripts/release.py check-tag
       - name: Apply and verify fixed Android signatures
         id: sign
         if: >-
           (github.event_name == 'push' && github.ref_type == 'tag') ||
           (github.event_name == 'workflow_dispatch' && inputs.verify_signing &&
-           github.ref == 'refs/heads/main' && inputs.preview_tag == '')
+           github.ref == 'refs/heads/master' && inputs.preview_tag == '')
         env:
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           CINEISLE_ANDROID_LINEAGE_BASE64: ${{ secrets.CINEISLE_ANDROID_LINEAGE_BASE64 }}
