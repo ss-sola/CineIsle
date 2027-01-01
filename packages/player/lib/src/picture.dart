@@ -86,6 +86,19 @@ Size pictureSize(Size source, Size viewport) {
   );
 }
 
+// media_kit resets the native texture on a source size change but caches
+// the last explicit size. Clear that cache even if the new target is equal.
+@visibleForTesting
+Future<void> resizePicture(
+  Size? previousSource,
+  Size source,
+  Size output,
+  Future<void> Function({int? width, int? height}) resize,
+) async {
+  if (previousSource != null && previousSource != source) await resize();
+  await resize(width: output.width.round(), height: output.height.round());
+}
+
 class MpvPicture implements PictureOutput {
   MpvPicture(this._player, this._video);
   final kit.Player _player;
@@ -97,6 +110,7 @@ class MpvPicture implements PictureOutput {
   StreamSubscription<kit.VideoParams>? _params;
   Timer? _resize, _performance;
   Size _viewport = Size.zero;
+  Size? _source;
   bool _enabled = false, _closed = false, _light = false, _upscaling = false;
   int _revision = 0;
   Future<void> _pending = Future.value();
@@ -208,15 +222,14 @@ vec4 hook() {
     // VideoOutput only consumes a pending resize during a render. Set the
     // bounds before updating the filters so the redraw also works on pause.
     if (!output.isEmpty) {
-      await _video.setSize(
-        width: output.width.round(),
-        height: output.height.round(),
-      );
+      await resizePicture(_source, source, output, _video.setSize);
+      _source = source;
     }
     if (_closed || ticket != _revision) return;
     _logs ??= _player.stream.log.listen((entry) {
       if (entry.level == 'error' &&
-          entry.prefix.startsWith('vo/') &&
+          (entry.prefix.startsWith('vo/') ||
+              entry.prefix.startsWith('libmpv_render')) &&
           entry.text.toLowerCase().contains('shader')) {
         _fail();
       }
@@ -285,6 +298,7 @@ vec4 hook() {
   Future<void> _restore(kit.NativePlayer native) async {
     _stopWatching();
     await _video.setSize();
+    _source = null;
     if (_saved.isEmpty) return;
     for (final original in _saved.entries.toList().reversed) {
       if (_closed) return;

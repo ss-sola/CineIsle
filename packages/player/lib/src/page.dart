@@ -36,16 +36,18 @@ class _PictureSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     const key = Key('picture-enhancement');
     if (!expanded || MediaQuery.textScalerOf(context).scale(13) > 16) {
-      return Semantics(
-        toggled: enabled,
-        child: IconButton(
-          key: key,
-          tooltip: '画质增强',
-          constraints: const BoxConstraints.tightFor(width: 40, height: 44),
-          onPressed: onChanged == null ? null : () => onChanged!(!enabled),
-          icon: Icon(
-            enabled ? Icons.hd_rounded : Icons.hd_outlined,
-            color: enabled ? _accent : Colors.white,
+      return MergeSemantics(
+        child: Semantics(
+          toggled: enabled,
+          child: IconButton(
+            key: key,
+            tooltip: '画质增强',
+            constraints: const BoxConstraints.tightFor(width: 40, height: 44),
+            onPressed: onChanged == null ? null : () => onChanged!(!enabled),
+            icon: Icon(
+              enabled ? Icons.hd_rounded : Icons.hd_outlined,
+              color: enabled ? _accent : Colors.white,
+            ),
           ),
         ),
       );
@@ -657,7 +659,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
             _menu == null &&
             w - panelWidth >= 175)
           Positioned(
-            top: 10,
+            top: _rateBelowTitle(w - panelWidth, side) ? 50 : 10,
             right:
                 panelWidth +
                 (_full || side ? 0 : widget.request.captionWidth) +
@@ -790,6 +792,11 @@ class _CinePlayerPageState extends State<CinePlayerPage>
     );
   }
 
+  bool _rateBelowTitle(double width, bool side) =>
+      _controls &&
+      _session.canEnhance &&
+      width - (!_full && !side ? widget.request.captionWidth : 0) < 350;
+
   Widget _hud(double h, double w, bool side) {
     final s = _session;
     final compact = w < 530;
@@ -799,7 +806,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
     final canChange = s.ready && !s.loading;
     final choice = s.requestedChoice;
     final endSpace =
-        (s.showsRate && w >= 175 ? 106 : 6) +
+        (s.showsRate && w >= 175 && !_rateBelowTitle(w, side) ? 106 : 6) +
         (!_full && !side ? widget.request.captionWidth : 0);
     final titleSpace =
         w -

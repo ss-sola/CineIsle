@@ -1,3 +1,5 @@
+import 'package:cineisle_core/cineisle_core.dart'
+    show MediaTarget, SubtitleTrack;
 import 'package:cineisle_player/cineisle_player.dart';
 import 'package:cineisle_player/src/picture.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,9 +33,10 @@ void main() {
   PlayerRequest request({
     bool probe = false,
     bool enabled = false,
+    FakeSource? source,
     ValueChanged<PlaybackPreferences>? save,
   }) => PlayerRequest(
-    source: FakeSource(),
+    source: source ?? FakeSource(),
     detail: sample,
     onDownload: (_, _) {},
     lineId: fixedLine,
@@ -67,6 +70,63 @@ void main() {
       const Size(1080, 1920),
     );
     expect(pictureSize(source, Size.zero), source);
+  });
+
+  test(
+    'source switch invalidates the size cache for an unchanged target',
+    () async {
+      const viewport = Size(1280, 720);
+      const before = Size(640, 360), after = Size(960, 540);
+      final sizes = <(int?, int?)>[];
+      Future<void> resize({int? width, int? height}) async =>
+          sizes.add((width, height));
+      await resizePicture(null, before, pictureSize(before, viewport), resize);
+      await resizePicture(before, after, pictureSize(after, viewport), resize);
+      expect(sizes, [(1280, 720), (null, null), (1280, 720)]);
+    },
+  );
+
+  testWidgets('narrow player retains the toggle alongside all header actions', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(320, 630);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final source = FakeSource()
+      ..handler = (_) async => MediaTarget(
+        type: good.type,
+        url: good.url,
+        subtitles: [
+          SubtitleTrack(
+            language: 'en',
+            name: 'English',
+            url: Uri.parse('https://media.example.org/test.vtt'),
+          ),
+        ],
+      );
+    final req = request(source: source, enabled: true);
+    final backend = _Backend();
+    final window = CinePlayerWindow(
+      req,
+      onClose: () {},
+      factory: () => backend,
+    );
+    addTearDown(window.close);
+    await t.pumpWidget(
+      MaterialApp(
+        home: CinePlayerPage(request: req, window: window, mobile: true),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byTooltip('字幕'), findsOneWidget);
+    expect(find.byTooltip('悬浮播放'), findsOneWidget);
+    expect(find.byTooltip('下载'), findsOneWidget);
+    await t.tap(find.byTooltip('画质增强'));
+    await t.pumpAndSettle();
+    expect(backend.picture.changes, [true, false]);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   test(

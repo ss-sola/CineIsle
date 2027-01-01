@@ -32,6 +32,8 @@ try {
   $result | ConvertTo-Json
   if ($result.ok -ne $true) {throw 'Failed to validate player output.'}
   function Get-FrameSimilarity([string]$first,[string]$second) {
+    # Windows PowerShell 5.1 wraps native stderr in error records.
+    $ErrorActionPreference = 'Continue'
     $metric = & $Ffmpeg -nostdin -hide_banner -i (Join-Path $folder "$first.png") -i (Join-Path $folder "$second.png") -filter_complex '[0:v]format=yuv444p[a];[1:v]format=yuv444p[b];[a][b]ssim' -f null - 2>&1 | Select-String -Pattern 'SSIM Y:'
     if ($LASTEXITCODE -or $metric.Line -notmatch 'All:([0-9.]+)') {throw 'SSIM calculation failed.'}
     [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
