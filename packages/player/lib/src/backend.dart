@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart' as kit;
 import 'package:media_kit_video/media_kit_video.dart' as mk;
 
 import 'media_gateway.dart' show VodView;
+import 'picture.dart';
 
 /// Instances are bound to one decoded item. Do not reuse the one-shot first
 /// frame signal to mark subsequent episodes as ready.
@@ -19,6 +20,7 @@ abstract class PlaybackBackend extends ChangeNotifier {
   bool completed = false;
   String? failure;
   bool get hasVisualFrame;
+  PictureOutput? get picture => null;
   bool get hasPresentationClock => false;
 
   /// A timestamp for a presented video frame, never the requested playhead.
@@ -39,6 +41,12 @@ abstract class PlaybackBackend extends ChangeNotifier {
 }
 
 class MediaKitBackend extends PlaybackBackend {
+  PictureOutput? _picture;
+  @override
+  PictureOutput? get picture =>
+      _picture ??= Platform.isAndroid || Platform.isIOS
+      ? TexturePicture.create()
+      : MpvPicture(_player, _video);
   final _player = kit.Player(
     configuration: const kit.PlayerConfiguration(
       title: 'CineIsle',
@@ -165,17 +173,20 @@ class MediaKitBackend extends PlaybackBackend {
   }
 
   @override
-  Widget buildSurface() => mk.Video(
-    controller: _video,
-    controls: mk.NoVideoControls,
-    // The route is the sole owner of orientation. Disposing the outgoing
-    // video must not reset the orientation of an incoming episode.
-    onEnterFullscreen: () async {},
-    onExitFullscreen: () async {},
-    fit: BoxFit.contain,
-    pauseUponEnteringBackgroundMode: false,
-    resumeUponEnteringForegroundMode: false,
-  );
+  Widget buildSurface() {
+    final video = mk.Video(
+      controller: _video,
+      controls: mk.NoVideoControls,
+      // The route is the sole owner of orientation. Disposing the outgoing
+      // video must not reset the orientation of an incoming episode.
+      onEnterFullscreen: () async {},
+      onExitFullscreen: () async {},
+      fit: BoxFit.contain,
+      pauseUponEnteringBackgroundMode: false,
+      resumeUponEnteringForegroundMode: false,
+    );
+    return picture?.wrap(video) ?? video;
+  }
 
   @override
   Future<void> open(Uri location, Duration start, double rate) async {
@@ -285,6 +296,7 @@ class MediaKitBackend extends PlaybackBackend {
       await s.cancel();
     }
     try {
+      await _picture?.close();
       await _player.dispose();
     } finally {
       super.dispose();

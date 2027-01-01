@@ -278,6 +278,28 @@ final class PlaybackSession extends ChangeNotifier {
   double get volume => _settings.output;
   bool get muted => _settings.muted;
   bool get autoNext => _settings.autoNext;
+  bool get canEnhance =>
+      !request.probe && !request.preview && visible?.picture != null;
+  bool get enhanced => canEnhance && _settings.enhancePicture;
+
+  void setEnhanced(bool value) {
+    if (_closed || loading || _testing || !canEnhance || value == enhanced)
+      return;
+    _changedSettings(_settings.copyWith(enhancePicture: value));
+    _applyPicture(_active!);
+    _update();
+  }
+
+  void _applyPicture(_PlaybackItem item) {
+    if (!canEnhance) return;
+    item.backend.picture!.enable(enhanced, () {
+      if (_closed || _active != item || !enhanced) return;
+      _changedSettings(_settings.copyWith(enhancePicture: false));
+      _announce('画质增强已关闭，已恢复原画');
+      _update();
+    });
+  }
+
   int? get advanceSeconds => _continuation.seconds;
   bool _choosing = false;
   void browsing(bool value) {
@@ -1269,6 +1291,7 @@ final class PlaybackSession extends ChangeNotifier {
       _save();
     }
     _update();
+    if (enhanced) _applyPicture(item);
     if (old != null) unawaited(old.release());
   }
 

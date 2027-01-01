@@ -22,6 +22,59 @@ const _accent = Color(0xff7ae5ce);
 const _panel = Color(0xff0f1927);
 const _slate = Color(0xff1a293c);
 
+class _PictureSwitch extends StatelessWidget {
+  const _PictureSwitch({
+    required this.expanded,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final bool expanded, enabled;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    const key = Key('picture-enhancement');
+    if (!expanded || MediaQuery.textScalerOf(context).scale(13) > 16) {
+      return Semantics(
+        toggled: enabled,
+        child: IconButton(
+          key: key,
+          tooltip: '画质增强',
+          constraints: const BoxConstraints.tightFor(width: 40, height: 44),
+          onPressed: onChanged == null ? null : () => onChanged!(!enabled),
+          icon: Icon(
+            enabled ? Icons.hd_rounded : Icons.hd_outlined,
+            color: enabled ? _accent : Colors.white,
+          ),
+        ),
+      );
+    }
+    return MergeSemantics(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '画质增强',
+            style: TextStyle(
+              fontSize: 13,
+              color: enabled ? _accent : Colors.white,
+            ),
+          ),
+          Switch(
+            key: key,
+            value: enabled,
+            onChanged: onChanged,
+            activeTrackColor: _accent,
+            activeThumbColor: _panel,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Retain the media subtree when the OS changes orientation. Only the HUD and
 /// episode list move. Back closes the list, then fullscreen, then the route.
 class CinePlayerPage extends StatefulWidget {
@@ -162,6 +215,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
       s.rate,
       s.volume,
       s.autoNext,
+      s.enhanced,
       s.advanceSeconds,
       s.subtitle,
     );
@@ -744,6 +798,16 @@ class _CinePlayerPageState extends State<CinePlayerPage>
         widget.request.onDownloadLine != null;
     final canChange = s.ready && !s.loading;
     final choice = s.requestedChoice;
+    final endSpace =
+        (s.showsRate && w >= 175 ? 106 : 6) +
+        (!_full && !side ? widget.request.captionWidth : 0);
+    final titleSpace =
+        w -
+        endSpace -
+        48 -
+        (widget.window == null ? 0 : 40) -
+        (showDownload ? 48 : 0) -
+        (s.subtitles.isEmpty ? 0 : 48);
     return Column(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -778,6 +842,12 @@ class _CinePlayerPageState extends State<CinePlayerPage>
                   ),
                 ),
               ),
+              if (s.canEnhance && titleSpace >= 44)
+                _PictureSwitch(
+                  expanded: titleSpace >= 220,
+                  enabled: s.enhanced,
+                  onChanged: canChange && !s.testing ? s.setEnhanced : null,
+                ),
               if (widget.window != null && !widget.request.probe)
                 IconButton(
                   key: const Key('player-float'),
@@ -806,11 +876,7 @@ class _CinePlayerPageState extends State<CinePlayerPage>
                   onPressed: () => _openMenu('subtitle'),
                   icon: const Icon(Icons.subtitles_outlined),
                 ),
-              SizedBox(
-                width:
-                    (s.showsRate && w >= 175 ? 106 : 6) +
-                    (!_full && !side ? widget.request.captionWidth : 0),
-              ),
+              SizedBox(width: endSpace.toDouble()),
             ],
           ),
         ),

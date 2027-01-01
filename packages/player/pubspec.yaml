@@ -21,3 +21,10 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 
+flutter:
+  assets:
+    - shaders/cas.glsl
+    - shaders/Anime4K_Upscale_CNN_x2_S.glsl
+  shaders:
+    - shaders/picture.frag
+

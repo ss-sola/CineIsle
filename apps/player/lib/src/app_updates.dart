@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -174,23 +175,32 @@ class AppUpdates extends ChangeNotifier {
                 title: const Text('更新记录'),
                 content: SizedBox(
                   width: 500,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (releases.isEmpty) const Text('暂无发布记录'),
-                        for (final r in releases) ...[
-                          Text(
-                            'v${r.version} · ${r.date}',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
+                  child: releases.isEmpty
+                      ? const Text('暂无发布记录')
+                      : SizedBox(
+                          height: MediaQuery.sizeOf(context).height * .58,
+                          child: ListView.separated(
+                            itemCount: releases.length,
+                            separatorBuilder: (_, _) =>
+                                const Divider(height: 32),
+                            itemBuilder: (_, i) {
+                              final r = releases[i];
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'v${r.version} · ${r.date}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _ReleaseNotes(r.notes),
+                                ],
+                              );
+                            },
                           ),
-                          const SizedBox(height: 8),
-                          Text(r.notes),
-                          const Divider(height: 32),
-                        ],
-                      ],
-                    ),
-                  ),
+                        ),
                 ),
                 actions: [
                   TextButton(
@@ -309,6 +319,42 @@ class UpdateSettings extends StatelessWidget {
       );
     },
   );
+}
+
+class _ReleaseNotes extends StatelessWidget {
+  const _ReleaseNotes(this.notes);
+  final String notes;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final text = theme.textTheme.bodyMedium!.copyWith(height: 1.55);
+    final heading = text.copyWith(fontWeight: FontWeight.w600);
+    return MarkdownBody(
+      data: notes,
+      fitContent: false,
+      softLineBreak: true,
+      // Release text cannot navigate, read files or request remote images.
+      imageBuilder: (_, _, alt) => Text(alt ?? '', style: text),
+      styleSheet: MarkdownStyleSheet.fromMaterialUiTheme(theme).copyWith(
+        p: text,
+        h1: heading.copyWith(fontSize: 18),
+        h2: heading.copyWith(fontSize: 16),
+        h3: heading.copyWith(fontSize: 15),
+        h4: heading,
+        h5: heading,
+        h6: heading,
+        a: text.copyWith(color: theme.colorScheme.primary),
+        code: text.copyWith(
+          fontFamily: 'monospace',
+          fontSize: 13,
+          backgroundColor: theme.colorScheme.surfaceContainerHighest,
+        ),
+        listIndent: 22,
+        blockSpacing: 8,
+      ),
+    );
+  }
 }
 
 class _UpdateDialog extends StatefulWidget {
@@ -435,9 +481,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 constraints: BoxConstraints(
                   maxHeight: MediaQuery.sizeOf(context).height * .35,
                 ),
-                child: SingleChildScrollView(
-                  child: Text(r.notes, style: const TextStyle(height: 1.6)),
-                ),
+                child: SingleChildScrollView(child: _ReleaseNotes(r.notes)),
               ),
               const SizedBox(height: 12),
               if (!downloadable)

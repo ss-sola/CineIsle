@@ -8,10 +8,12 @@ class PlaybackPreferences {
     this.autoNext = true,
     this.skipAds = true,
     this.pauseOnHeadphoneLoss = true,
+    this.enhancePicture = false,
   });
 
   final double gain, rate;
   final bool muted, autoNext, skipAds, pauseOnHeadphoneLoss;
+  final bool enhancePicture;
   double get output => muted ? 0 : gain;
 
   static const rates = <double>[.5, .75, 1, 1.25, 1.5, 2];
@@ -30,6 +32,7 @@ class PlaybackPreferences {
       muted: raw['muted'] == true,
       skipAds: raw['skipAds'] != false,
       pauseOnHeadphoneLoss: raw['pauseOnHeadphoneLoss'] != false,
+      enhancePicture: raw['enhancePicture'] == true,
       autoNext: raw['autoNext'] is bool
           ? raw['autoNext'] as bool
           : const PlaybackPreferences().autoNext,
@@ -50,6 +53,7 @@ class PlaybackPreferences {
     bool? autoNext,
     bool? skipAds,
     bool? pauseOnHeadphoneLoss,
+    bool? enhancePicture,
   }) =>
       PlaybackPreferences(
         gain: gain ?? this.gain,
@@ -58,6 +62,7 @@ class PlaybackPreferences {
         autoNext: autoNext ?? this.autoNext,
         skipAds: skipAds ?? this.skipAds,
         pauseOnHeadphoneLoss: pauseOnHeadphoneLoss ?? this.pauseOnHeadphoneLoss,
+        enhancePicture: enhancePicture ?? this.enhancePicture,
       );
 
   Map<String, Object> toJson() => {
@@ -67,5 +72,6 @@ class PlaybackPreferences {
         'autoNext': autoNext,
         'skipAds': skipAds,
         'pauseOnHeadphoneLoss': pauseOnHeadphoneLoss,
+        'enhancePicture': enhancePicture,
       };
 }

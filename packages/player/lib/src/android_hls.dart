@@ -6,11 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'backend.dart';
+import 'picture.dart';
 
 /// The Android runner owns a Media3 player and texture per playback item.
 /// Native first-frame events are tied to a specific player, including during
 /// a switch where the previous texture remains visible until promotion.
 final class AndroidHlsBackend extends PlaybackBackend {
+  @override
+  final picture = TexturePicture.create();
   static const _bridge = MethodChannel('cineisle/hls');
   static final _sessions = <int, AndroidHlsBackend>{};
   static int _next = 0;
@@ -77,17 +80,20 @@ final class AndroidHlsBackend extends PlaybackBackend {
   }
 
   @override
-  Widget buildSurface() => ValueListenableBuilder<(int, double)?>(
-    valueListenable: _texture,
-    builder: (context, surface, _) => surface == null
-        ? const SizedBox.expand()
-        : Center(
-            child: AspectRatio(
-              aspectRatio: surface.$2,
-              child: Texture(textureId: surface.$1),
+  Widget buildSurface() {
+    final video = ValueListenableBuilder<(int, double)?>(
+      valueListenable: _texture,
+      builder: (context, surface, _) => surface == null
+          ? const SizedBox.expand()
+          : Center(
+              child: AspectRatio(
+                aspectRatio: surface.$2,
+                child: Texture(textureId: surface.$1),
+              ),
             ),
-          ),
-  );
+    );
+    return picture?.wrap(video) ?? video;
+  }
 
   @override
   Future<void> open(Uri location, Duration start, double rate) async {
@@ -168,6 +174,7 @@ final class AndroidHlsBackend extends PlaybackBackend {
     } on MissingPluginException {
       // A detached activity cannot service a method channel.
     } finally {
+      await picture?.close();
       _texture.dispose();
       super.dispose();
     }
