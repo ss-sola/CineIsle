@@ -17,10 +17,13 @@ on:
         value: ${{ jobs.plan.outputs.tag }}
       commit:
         value: ${{ jobs.plan.outputs.commit }}
+      tree:
+        value: ${{ jobs.plan.outputs.tree }}
+      verified:
+        value: ${{ jobs.plan.outputs.verified }}
 
-permissions:
-  contents: read
-
+# Inherit contents: read from PR verification. Only Release grants read access
+# to the pull requests and Actions runs used to look up prior validation.
 jobs:
   plan:
     name: Check version and release rules
@@ -29,6 +32,8 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       commit: ${{ steps.version.outputs.commit }}
+      tree: ${{ steps.version.outputs.tree }}
+      verified: ${{ steps.pr.outputs.verified }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -53,5 +58,15 @@ jobs:
           fi
           python3 scripts/release.py plan
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - name: Test branch and release safeguards
-        run: python3 -m unittest scripts.qa.test_branch_hygiene scripts.qa.test_release scripts.qa.test_release_patches
+        run: python3 -m unittest scripts.qa.test_branch_hygiene scripts.qa.test_release scripts.qa.test_release_patches scripts.qa.test_verified_pr
+      - name: Check for a verified PR with the same source tree
+        if: github.event_name == 'push'
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
+          RELEASE_TREE: ${{ steps.version.outputs.tree }}
+        run: python3 -m scripts.qa.verified_pr

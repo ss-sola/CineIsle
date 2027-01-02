@@ -4,7 +4,9 @@ iOS 设备版、iOS 模拟器和 macOS 分别使用独立的 GitHub Actions 作�
 
 ## 运行
 
-在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。`Platform to check` 默认选 `Both`，运行全部三个作业。也可以选择 `macOS`、`iOS`、`iOS device` 或 `iOS simulator`。选择 `iOS` 时，模拟器和设备版并行验证。默认使用 `macos-26-intel`，也可选择 `macos-26` 在 Apple 芯片上运行。某类机器排队超时后，可单独重试受影响的平台。涉及应用、共享模块或 Apple 流程的变更会在主分支与拉取请求中触发验证。
+在 [Apple](https://github.com/ss-sola/CineIsle/actions/workflows/apple.yml) 中选择 Run workflow 可按需复测。`Platform to check` 默认选 `Both`，运行全部三个作业。也可以选择 `macOS`、`iOS`、`iOS device` 或 `iOS simulator`。选择 `iOS` 时，模拟器和设备版并行验证。默认的 `Auto` 使用 `macos-26` 构建 macOS，使用 `macos-26-intel` 运行两个 iOS 作业。某类机器排队超时后，可手动指定其他架构重试受影响的平台。
+
+[PR verification](https://github.com/ss-sola/CineIsle/actions/workflows/verify.yml) 运行全部三个作业。Flutter 下载与 SHA-256 校验、解压与工具链检查分步计时。模拟器在应用编译完成后启动，避免与 Xcode 争用资源。合入 `dev/master` 后不再额外构建。发布时始终重新制作并验证带版本号的 DMG 和 IPA。若发布提交的文件树与已通过检查的 PR 完全一致，复用该 PR 的模拟器和 macOS Flutter 测试结果，否则重新执行。
 
 ## 安装与验证
 
@@ -20,7 +22,7 @@ iOS 设备版、iOS 模拟器和 macOS 分别使用独立的 GitHub Actions 作�
 
 `CineIsle-iOS-unsigned` 中的 `CineIsle-iOS-unsigned.ipa` 含 iOS 设备版 ARM64 应用，不能直接点击安装。设备持有人需要在自己的设备上取得有效的 Apple 开发签名和描述文件。使用 Windows 的个人开发者可以参考 [AltStore Classic 的 Windows 安装指南](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows)，用自己控制的 Apple 账号在本机完成签名。免费个人签名通常需每 7 天刷新。请勿把密码或验证码发给项目维护者。
 
-模拟器作业独立编译、安装、启动应用并上传 `iphone-startup` 截图。模拟器结果无法证明用户设备已经签名或可以直接安装。若要免去个人重签，需要开发者账号和适用的 Apple 分发渠道。
+模拟器作业独立编译、安装、启动应用并上传 `iphone-startup` 截图。工作流核对启动进程，并等待屏幕内容区出现非空白画面。该检查不能代替功能测试或播放首帧验证。模拟器结果无法证明用户设备已经签名或可以直接安装。若要免去个人重签，需要开发者账号和适用的 Apple 分发渠道。
 
 ## 本地开发
 

@@ -6,26 +6,9 @@ on:
       release_tag:
         type: string
         required: true
-  push:
-    branches: [dev/master]
-    paths:
-      - '.github/workflows/android-windows.yml'
-      - 'apps/player/**'
-      - 'packages/**'
-      - 'pubspec.*'
-      - 'scripts/qa/**'
-      - 'scripts/package_windows.py'
-      - 'scripts/windows_maintenance.py'
-      - 'scripts/release.py'
-      - 'scripts/release_patches.py'
-      - 'scripts/sign_android.py'
-      - '.github/workflows/release.yml'
-      - 'scripts/package_plugins.py'
-      - 'docs/windows-portable.txt'
-      - 'LICENSE'
-      - 'NOTICE'
-      - 'plugins/**'
-      - '!plugins/**/*.md'
+      verified:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -50,8 +33,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: python scripts/release.py set-version
-      - name: Test release rules outside of tag builds
-        if: inputs.release_tag == ''
+      - name: Test release rules when running without the release plan
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == ''
         run: python3 -m unittest scripts.qa.test_release
       - uses: actions/setup-java@v5
         with:
@@ -68,11 +51,15 @@ jobs:
           rm -f flutter.tar.xz
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
-      - name: Resolve workspace and run tests
+      - name: Resolve the locked workspace
         run: |
           set -euo pipefail
           flutter config --jdk-dir="$JAVA_HOME"
           (cd apps/player && flutter pub get --enforce-lockfile)
+      - name: Analyze and run Dart and Flutter tests
+        if: github.event_name != 'push' || !inputs.verified
+        run: |
+          set -euo pipefail
           dart analyze
           for package in core plugin_engine database downloads; do
             (cd "packages/$package" && dart test -r expanded)
@@ -185,8 +172,12 @@ jobs:
           }
           python scripts/package_windows.py --output out
           if ($LASTEXITCODE) { throw 'Packaging failed' }
-          $env:CINEISLE_QA_PLUGIN_ZIP = (Resolve-Path 'out/CineIsle-plugins.zip').Path
           Get-ChildItem out -Filter '*.zip' -File | ForEach-Object { (Get-FileHash $_.FullName).Hash.ToLower() + '  ' + $_.Name } | Set-Content 'out/SHA256SUMS.txt' -Encoding ascii
+      - name: Run Windows workspace checks
+        if: github.event_name != 'push' || !inputs.verified
+        shell: pwsh
+        run: |
+          $env:CINEISLE_QA_PLUGIN_ZIP = (Resolve-Path 'out/CineIsle-plugins.zip').Path
           & ./scripts/qa/workspace.ps1
       - uses: actions/upload-artifact@v7
         with:

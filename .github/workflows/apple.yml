@@ -5,6 +5,9 @@ on:
       release_tag:
         type: string
         default: ''
+      verified:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       platform:
@@ -15,18 +18,8 @@ on:
       runner:
         description: GitHub-hosted Mac architecture
         type: choice
-        default: macos-26-intel
-        options: [macos-26-intel, macos-26]
-  push:
-    branches: [dev/master]
-    paths:
-      - '.github/workflows/apple.yml'
-      - 'apps/player/**'
-      - 'packages/**'
-      - 'pubspec.*'
-      - 'scripts/qa/apple*'
-      - 'plugins/**'
-      - '!plugins/**/*.md'
+        default: Auto
+        options: [Auto, macos-26, macos-26-intel]
 
 permissions:
   contents: read
@@ -41,15 +34,17 @@ jobs:
         # clean Xcode output and timeout. A failed job can be retried alone.
         platform: >-
           ${{ fromJSON(
+            github.event_name == 'push' && inputs.verified && '["iOS device","macOS"]' ||
             inputs.platform == 'macOS' && '["macOS"]' ||
             inputs.platform == 'iOS' && '["iOS device","iOS simulator"]' ||
             inputs.platform == 'iOS device' && '["iOS device"]' ||
             inputs.platform == 'iOS simulator' && '["iOS simulator"]' ||
             '["iOS device","iOS simulator","macOS"]'
           ) }}
-    # Both images can compile arm64 device builds. A manual run can also
-    # exercise an arm64 simulator when Apple silicon capacity is available.
-    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
+    # Reserve the more constrained Apple silicon pool for the desktop build.
+    runs-on: >-
+      ${{ inputs.runner && inputs.runner != 'Auto' && inputs.runner ||
+          matrix.platform == 'macOS' && 'macos-26' || 'macos-26-intel' }}
     concurrency:
       group: apple-${{ matrix.platform }}-${{ github.ref }}
       cancel-in-progress: false
@@ -74,10 +69,10 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/scripts/release.py" recheck-tag
           python3 "$GITHUB_WORKSPACE/scripts/release.py" set-version
-      - name: Prepare Flutter 3.50.4
+      - name: Download and verify Flutter 3.50.4
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          xcodebuild -version
           case "$(uname -m)" in
             arm64)
               sdk=flutter_macos_arm64_3.50.4-stable.zip
@@ -90,13 +85,21 @@ jobs:
             *) echo "Unsupported architecture"; exit 1 ;;
           esac
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 --retry-all-errors \
+          # Let a progressing transfer finish within the step deadline.
+          curl -fsSL --retry 3 --retry-all-errors --retry-max-time 360 \
+            --connect-timeout 20 --speed-limit 1048576 --speed-time 60 \
             "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$sdk" -o flutter.zip
           echo "$sha  flutter.zip" | shasum -a 256 -c -
+      - name: Extract Flutter and check the Apple toolchain
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
           ditto -x -k flutter.zip "$RUNNER_TEMP"
           rm -f flutter.zip
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
+          xcodebuild -version
           pod --version
       - name: Resolve the locked workspace
         id: deps
@@ -117,10 +120,11 @@ jobs:
         if: matrix.platform == 'iOS simulator' && steps.ios.outcome == 'success'
         run: |
           set -euo pipefail
+          # Avoid competing with Xcode for CPU and memory during compilation.
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
           if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
           trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true' EXIT
-          echo "Booting an available iPhone simulator"
+          xcrun swiftc "$GITHUB_WORKSPACE/scripts/qa/apple-startup.swift" -o "$RUNNER_TEMP/check-screen"
           xcrun simctl bootstatus "$device" -b
           echo "Installing the simulator build"
           app=$(find build/ios/iphonesimulator -maxdepth 1 -name '*.app' -type d -print -quit)
@@ -131,10 +135,19 @@ jobs:
           echo "$launch"
           pid=$(echo "$launch" | awk '{print $NF}')
           sleep 12
-          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/iphone.png"
-          xcrun simctl spawn "$device" launchctl list > "$RUNNER_TEMP/ios-processes"
-          awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$RUNNER_TEMP/ios-processes"
-          echo "iPhone simulator launch verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
+          for attempt in {1..18}; do
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/frame-$attempt.png"
+            mv -f "$RUNNER_TEMP/frame-$attempt.png" "$RUNNER_TEMP/iphone.png"
+            xcrun simctl spawn "$device" launchctl list > "$RUNNER_TEMP/ios-processes"
+            awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$RUNNER_TEMP/ios-processes"
+            if "$RUNNER_TEMP/check-screen" "$RUNNER_TEMP/iphone.png"; then
+              echo "iPhone simulator process and nonblank screen verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The iPhone simulator did not show a nonblank app screen." >&2
+          exit 1
       - name: Save simulator screenshot
         if: always() && matrix.platform == 'iOS simulator' && steps.ios.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -159,7 +172,7 @@ jobs:
           overwrite: true
           if-no-files-found: error
       - name: Run Flutter tests on macOS
-        if: "!cancelled() && matrix.platform == 'macOS' && steps.deps.outcome == 'success'"
+        if: "!cancelled() && matrix.platform == 'macOS' && steps.deps.outcome == 'success' && (github.event_name != 'push' || !inputs.verified)"
         run: |
           set -euo pipefail
           for package in packages/player packages/ui apps/player; do
