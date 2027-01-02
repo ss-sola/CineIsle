@@ -69,19 +69,10 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/scripts/release.py" recheck-tag
           python3 "$GITHUB_WORKSPACE/scripts/release.py" set-version
-      - name: Start the iPhone simulator during SDK setup and compilation
-        if: matrix.platform == 'iOS simulator'
-        id: simulator
+      - name: Download and verify Flutter 3.50.4
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
-          if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
-          echo "id=$device" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$device"
-      - name: Prepare Flutter 3.50.4
-        run: |
-          set -euo pipefail
-          xcodebuild -version
           case "$(uname -m)" in
             arm64)
               sdk=flutter_macos_arm64_3.50.4-stable.zip
@@ -94,13 +85,20 @@ jobs:
             *) echo "Unsupported architecture"; exit 1 ;;
           esac
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 --retry-all-errors \
+          curl -fsSL --retry 3 --retry-all-errors --retry-max-time 360 \
+            --connect-timeout 20 --max-time 300 --speed-limit 1048576 --speed-time 60 \
             "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$sdk" -o flutter.zip
           echo "$sha  flutter.zip" | shasum -a 256 -c -
+      - name: Extract Flutter and check the Apple toolchain
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
           ditto -x -k flutter.zip "$RUNNER_TEMP"
           rm -f flutter.zip
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
+          xcodebuild -version
           pod --version
       - name: Resolve the locked workspace
         id: deps
@@ -112,6 +110,15 @@ jobs:
       - name: Sign locally, create DMG and test the installed macOS app
         if: matrix.platform == 'macOS' && steps.mac.outcome == 'success'
         run: bash "$GITHUB_WORKSPACE/scripts/qa/apple-package.sh" macOS
+      - name: Start the iPhone simulator while compiling the app
+        if: matrix.platform == 'iOS simulator'
+        id: simulator
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
+          if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
+          echo "id=$device" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$device"
       - name: Build iOS Simulator app
         if: matrix.platform == 'iOS simulator'
         id: ios

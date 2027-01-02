@@ -1,6 +1,8 @@
 """Offline coverage for release-time reuse of PR checks."""
+import re
 import unittest
 
+from scripts import release
 from scripts.qa import verified_pr
 
 
@@ -42,6 +44,17 @@ class VerifiedPRTests(unittest.TestCase):
                 return {"total_count": len(self.runs), **response}
             return response
         return verified_pr.lookup(get, REPO, tag, COMMIT, tree)
+
+    def test_verification_workflow_emits_the_expected_metadata(self):
+        # Detect a renamed run, job or step that would silently disable reuse.
+        source = (release.ROOT / self.run["path"]).read_text(encoding="utf8")
+        title = re.search(r"format\('([^']+)',\s*github\.event\.number,\s*github\.base_ref\)", source)
+        self.assertIsNotNone(title)
+        self.assertEqual(title[1].format(self.pr["number"], self.pr["base"]["ref"]),
+                         self.run["display_title"])
+        self.assertIn(f"'{self.job['name']}'", source)
+        self.assertIn("- name: " + self.step["name"].replace(TREE, "${{ needs.plan.outputs.tree }}"),
+                      source)
 
     def test_merge_commit_after_branch_cleanup_and_metadata_edit(self):
         self.runs.insert(0, dict(self.run, display_title="PR metadata only", run_number=11))
