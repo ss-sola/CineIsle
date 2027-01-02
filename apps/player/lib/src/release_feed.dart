@@ -59,11 +59,7 @@ List<AppRelease> parseReleases(
     if (date == null) continue;
     final raw = item['body'];
     final notes = raw is String
-        ? raw
-              .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
-              .replaceAll(RegExp(r'^#{1,6} +', multiLine: true), '')
-              .replaceAll('**', '')
-              .trim()
+        ? raw.replaceAll(RegExp(r'<!--[\s\S]*?-->'), '').trim()
         : '';
     ReleaseAsset? asset;
     final files = item['assets'];

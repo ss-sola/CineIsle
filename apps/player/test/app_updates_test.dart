@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:cineisle/src/app_updates.dart';
 import 'package:cineisle/src/release_feed.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pub_semver/pub_semver.dart';
@@ -16,7 +17,9 @@ Map<String, Object> _release(
   'draft': draft,
   'prerelease': preview,
   'published_at': '2026-10-10T12:00:00Z',
-  'body': '## 新增功能\n- 提升搜索速度\n<!-- internal -->',
+  'body':
+      '## 新增功能\n- **提升搜索速度**\n- `APK` [详情](https://example.org)\n\n'
+      '![示例图片](https://example.org/image)\n<!-- internal -->',
   'assets': [
     {
       'name': windowsAsset,
@@ -31,11 +34,18 @@ Map<String, Object> _release(
 
 class _Feed extends ReleaseFeed {
   String tag = 'v0.10.0';
+  String? body;
   int calls = 0;
   @override
   Future<List<AppRelease>> fetch(String? name, bool previews) async {
     calls++;
-    return parseReleases([_release(tag)], name, previews: previews);
+    return parseReleases(
+      [
+        {..._release(tag), if (body != null) 'body': body!},
+      ],
+      name,
+      previews: previews,
+    );
   }
 }
 
@@ -51,6 +61,76 @@ class _Desktop extends UpdatePlatform {
 }
 
 void main() {
+  test('marker-only releases keep the empty announcement fallback', () {
+    final release = {
+      ..._release('1.0.0'),
+      'body': '<!-- cineisle-release:abc -->',
+    };
+    expect(
+      parseReleases([release], null, previews: false).single.notes,
+      '此版本暂无更新说明。',
+    );
+  });
+
+  testWidgets(
+    'narrow history supports GFM tables, code and inert attachments',
+    (t) async {
+      t.view.physicalSize = const Size(340, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final feed = _Feed()
+        ..body = '''
+### 安装包
+
+| 平台 | 类型 |
+| --- | --- |
+| Android | APK |
+
+```text
+CineIsle-Android-arm64-v8a.apk
+```
+
+![本地图片](file:///tmp/test.png)
+''';
+      final service = AppUpdates(
+        feed: feed,
+        platform: _Desktop(),
+        save: (_) {},
+        close: () async {},
+        available: () => true,
+      );
+      addTearDown(service.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: UpdateSettings(service)),
+          ),
+        ),
+      );
+      service.check(t.element(find.byType(UpdateSettings)), history: true);
+      await t.pumpAndSettle();
+      expect(find.byType(Table), findsOneWidget);
+      expect(
+        find.textContaining('CineIsle-Android-', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('本地图片'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      final list = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(ListView),
+      );
+      final oldHeight = t.getSize(list).height;
+      t.view.physicalSize = const Size(480, 530);
+      await t.pumpAndSettle();
+      expect(t.getSize(list).height, lessThan(oldHeight));
+      expect(t.takeException(), isNull);
+      await t.tap(find.text('关闭'));
+      await t.pumpAndSettle();
+    },
+  );
+
   test('release channels use SemVer and only exact official attachments', () {
     final input = [
       _release('0.9.2'),
@@ -61,7 +141,8 @@ void main() {
     ];
     final stable = parseReleases(input, windowsAsset, previews: false);
     expect(stable.map((r) => r.version.toString()), ['0.10.0', '0.9.2']);
-    expect(stable.first.notes, '新增功能\n- 提升搜索速度');
+    expect(stable.first.notes, startsWith('## 新增功能\n- **提升搜索速度**'));
+    expect(stable.first.notes, isNot(contains('internal')));
     expect(stable.first.asset!.bytes, 3);
     expect(
       parseReleases(
@@ -168,7 +249,10 @@ void main() {
       service.check(context, onLaunch: true);
       await t.pumpAndSettle();
       expect(find.text('发现新版本 v0.10.0'), findsOneWidget);
-      expect(find.textContaining('提升搜索速度'), findsOneWidget);
+      expect(find.byType(MarkdownBody), findsOneWidget);
+      expect(find.textContaining('提升搜索速度', findRichText: true), findsOneWidget);
+      expect(find.text('示例图片'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
       await t.tap(find.text('跳过此版本'));
       await t.pumpAndSettle();
       expect(saved?['skip'], '0.10.0');
@@ -178,6 +262,15 @@ void main() {
       await t.tap(find.text('检查更新'));
       await t.pumpAndSettle();
       await t.tap(find.text('稍后提醒'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('更新记录'));
+      await t.pumpAndSettle();
+      expect(find.byType(MarkdownBody), findsOneWidget);
+      expect(find.text('新增功能', findRichText: true), findsOneWidget);
+      expect(find.textContaining('**', findRichText: true), findsNothing);
+      expect(find.textContaining('APK 详情', findRichText: true), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      await t.tap(find.text('关闭'));
       await t.pumpAndSettle();
       feed.tag = 'v0.9.2';
       await service.check(context, onLaunch: true);
