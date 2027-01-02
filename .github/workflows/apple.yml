@@ -85,8 +85,9 @@ jobs:
             *) echo "Unsupported architecture"; exit 1 ;;
           esac
           cd "$RUNNER_TEMP"
+          # Let a progressing transfer finish within the step deadline.
           curl -fsSL --retry 3 --retry-all-errors --retry-max-time 360 \
-            --connect-timeout 20 --max-time 300 --speed-limit 1048576 --speed-time 60 \
+            --connect-timeout 20 --speed-limit 1048576 --speed-time 60 \
             "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$sdk" -o flutter.zip
           echo "$sha  flutter.zip" | shasum -a 256 -c -
       - name: Extract Flutter and check the Apple toolchain
@@ -110,15 +111,6 @@ jobs:
       - name: Sign locally, create DMG and test the installed macOS app
         if: matrix.platform == 'macOS' && steps.mac.outcome == 'success'
         run: bash "$GITHUB_WORKSPACE/scripts/qa/apple-package.sh" macOS
-      - name: Start the iPhone simulator while compiling the app
-        if: matrix.platform == 'iOS simulator'
-        id: simulator
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
-          if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
-          echo "id=$device" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$device"
       - name: Build iOS Simulator app
         if: matrix.platform == 'iOS simulator'
         id: ios
@@ -126,17 +118,19 @@ jobs:
       - name: Launch in an iPhone simulator
         timeout-minutes: 22
         if: matrix.platform == 'iOS simulator' && steps.ios.outcome == 'success'
-        env:
-          device: ${{ steps.simulator.outputs.id }}
         run: |
           set -euo pipefail
+          # Avoid competing with Xcode for CPU and memory during compilation.
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next((d["udid"] for k in sorted(groups,reverse=True) if ".iOS-" in k for d in groups[k] if d["name"].startswith("iPhone") and d.get("isAvailable",False)),""))')
+          if [ -z "$device" ]; then xcrun simctl list runtimes; exit 1; fi
+          trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true' EXIT
+          xcrun swiftc "$GITHUB_WORKSPACE/scripts/qa/apple-startup.swift" -o "$RUNNER_TEMP/check-screen"
           xcrun simctl bootstatus "$device" -b
           echo "Installing the simulator build"
           app=$(find build/ios/iphonesimulator -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$app"
           bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
           xcrun simctl install "$device" "$app"
-          xcrun swiftc "$GITHUB_WORKSPACE/scripts/qa/apple-startup.swift" -o "$RUNNER_TEMP/check-screen"
           launch=$(xcrun simctl launch "$device" "$bundle")
           echo "$launch"
           pid=$(echo "$launch" | awk '{print $NF}')
@@ -154,11 +148,6 @@ jobs:
           done
           echo "The iPhone simulator did not show a nonblank app screen." >&2
           exit 1
-      - name: Shut down the iPhone simulator
-        if: always() && steps.simulator.outputs.id != ''
-        env:
-          device: ${{ steps.simulator.outputs.id }}
-        run: xcrun simctl shutdown "$device" || true
       - name: Save simulator screenshot
         if: always() && matrix.platform == 'iOS simulator' && steps.ios.outcome == 'success'
         uses: actions/upload-artifact@v7
