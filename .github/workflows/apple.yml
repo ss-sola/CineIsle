@@ -41,11 +41,10 @@ jobs:
             inputs.platform == 'iOS simulator' && '["iOS simulator"]' ||
             '["iOS device","iOS simulator","macOS"]'
           ) }}
-    # Leave the device cross-build on Intel so the simulator and desktop
-    # workloads can use Apple silicon without sharing a single runner pool.
+    # Reserve the more constrained Apple silicon pool for the desktop build.
     runs-on: >-
       ${{ inputs.runner && inputs.runner != 'Auto' && inputs.runner ||
-          matrix.platform == 'iOS device' && 'macos-26-intel' || 'macos-26' }}
+          matrix.platform == 'macOS' && 'macos-26' || 'macos-26-intel' }}
     concurrency:
       group: apple-${{ matrix.platform }}-${{ github.ref }}
       cancel-in-progress: false
@@ -130,14 +129,24 @@ jobs:
           test -n "$app"
           bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
           xcrun simctl install "$device" "$app"
+          xcrun swiftc "$GITHUB_WORKSPACE/scripts/qa/apple-startup.swift" -o "$RUNNER_TEMP/check-screen"
           launch=$(xcrun simctl launch "$device" "$bundle")
           echo "$launch"
           pid=$(echo "$launch" | awk '{print $NF}')
           sleep 12
-          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/iphone.png"
-          xcrun simctl spawn "$device" launchctl list > "$RUNNER_TEMP/ios-processes"
-          awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$RUNNER_TEMP/ios-processes"
-          echo "iPhone simulator launch verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
+          for attempt in {1..18}; do
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/frame-$attempt.png"
+            mv -f "$RUNNER_TEMP/frame-$attempt.png" "$RUNNER_TEMP/iphone.png"
+            xcrun simctl spawn "$device" launchctl list > "$RUNNER_TEMP/ios-processes"
+            awk -v pid="$pid" '$1==pid{found=1} END{exit !found}' "$RUNNER_TEMP/ios-processes"
+            if "$RUNNER_TEMP/check-screen" "$RUNNER_TEMP/iphone.png"; then
+              echo "iPhone simulator process and nonblank screen verified. See the screenshot in artifacts." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The iPhone simulator did not show a nonblank app screen." >&2
+          exit 1
       - name: Shut down the iPhone simulator
         if: always() && steps.simulator.outputs.id != ''
         env:

@@ -26,12 +26,21 @@ def verified_run(get, repository, tag, commit, tree):
     head = pr["head"]["sha"]
     if not re.fullmatch("[0-9a-f]{40}", head):
         return None
-    runs = get(f"actions/workflows/verify.yml/runs?event=pull_request&head_sha={head}")
+    runs = get(f"actions/workflows/verify.yml/runs?event=pull_request&head_sha={head}&per_page=100")
+    if len(runs["workflow_runs"]) != runs["total_count"]:
+        return None
     title = f"Verify PR #{pr['number']} to {branch}"
-    # Ignore title/body edits, but never search past a failed or pending build.
-    run = max((r for r in runs["workflow_runs"] if r["display_title"] == title),
-              key=lambda r: r["run_number"], default=None)
-    if (not run or run["status"] != "completed" or run["conclusion"] != "success"
+    # A rerun keeps its original run_number. Require a unique latest completion
+    # and no queued/in-flight attempts, including retries of older runs.
+    matches = [r for r in runs["workflow_runs"] if r["display_title"] == title]
+    if not matches or any(r["status"] != "completed" or not r["updated_at"] for r in matches):
+        return None
+    latest = max(r["updated_at"] for r in matches)
+    candidates = [r for r in matches if r["updated_at"] == latest]
+    if len(candidates) != 1:
+        return None
+    run = candidates[0]
+    if (run["conclusion"] != "success"
             or run["event"] != "pull_request" or run["path"] != ".github/workflows/verify.yml"
             or run["head_sha"] != head or run["head_repository"]["full_name"] != repository):
         return None

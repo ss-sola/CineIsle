@@ -6,6 +6,7 @@ from scripts.qa import verified_pr
 
 REPO = "owner/CineIsle"
 COMMIT, HEAD, TREE = (c * 40 for c in "abc")
+RUNS_PATH = f"actions/workflows/verify.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
 
 
 class VerifiedPRTests(unittest.TestCase):
@@ -17,6 +18,7 @@ class VerifiedPRTests(unittest.TestCase):
         }
         self.run = {
             "id": 123, "run_number": 10, "run_attempt": 2, "pull_requests": [],
+            "updated_at": "2026-12-29T23:50:00Z",
             "path": ".github/workflows/verify.yml", "display_title": "Verify PR #7 to dev/master",
             "head_sha": HEAD, "head_repository": {"full_name": REPO},
             "event": "pull_request", "status": "completed", "conclusion": "success",
@@ -28,15 +30,17 @@ class VerifiedPRTests(unittest.TestCase):
         self.runs = [self.run]
         self.responses = {
             f"commits/{COMMIT}/pulls": self.pulls,
-            f"actions/workflows/verify.yml/runs?event=pull_request&head_sha={HEAD}":
-                {"workflow_runs": self.runs},
+            RUNS_PATH: {"workflow_runs": self.runs},
             "actions/runs/123/attempts/2/jobs": {"jobs": [self.job]},
         }
 
     def lookup(self, tag="v1.2.1", tree=TREE):
         def get(path):
             self.assertIn(path, self.responses)
-            return self.responses[path]
+            response = self.responses[path]
+            if path == RUNS_PATH:
+                return {"total_count": len(self.runs), **response}
+            return response
         return verified_pr.lookup(get, REPO, tag, COMMIT, tree)
 
     def test_merge_commit_after_branch_cleanup_and_metadata_edit(self):
@@ -75,11 +79,27 @@ class VerifiedPRTests(unittest.TestCase):
                 self.runs[0] = dict(self.run, **{key: value})
                 self.assertIsNone(self.lookup())
 
-    def test_newer_unsuccessful_run_forces_full_checks(self):
-        for status, result in (("in_progress", None), ("completed", "cancelled"), ("completed", "failure")):
-            with self.subTest(result=result):
-                self.runs[1:] = [dict(self.run, run_number=11, status=status, conclusion=result)]
-                self.assertIsNone(self.lookup())
+    def test_newer_unsuccessful_attempt_including_reruns_forces_full_checks(self):
+        for number in (9, 11):
+            for status, result in (("queued", None), ("in_progress", None),
+                                   ("completed", "cancelled"), ("completed", "failure")):
+                with self.subTest(number=number, status=status, result=result):
+                    self.runs[1:] = [dict(self.run, id=124, run_number=number, run_attempt=3,
+                                          updated_at="2026-12-29T23:52:00Z",
+                                          status=status, conclusion=result)]
+                    self.assertIsNone(self.lookup())
+
+    def test_successful_rerun_supersedes_a_newer_numbered_failure(self):
+        self.runs.append(dict(self.run, id=124, run_number=11, run_attempt=1,
+                              updated_at="2026-12-29T23:40:00Z", conclusion="failure"))
+        self.assertEqual(self.lookup(), 123)
+
+    def test_ambiguous_or_incomplete_execution_history_forces_full_checks(self):
+        self.runs.append(dict(self.run, id=124, run_number=9))
+        self.assertIsNone(self.lookup())
+        self.runs.pop()
+        self.responses[RUNS_PATH]["total_count"] = 101
+        self.assertIsNone(self.lookup())
 
     def test_required_gate_and_tree_step_must_both_succeed(self):
         for item in (self.job, self.step):
