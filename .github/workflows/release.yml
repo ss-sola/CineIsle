@@ -48,6 +48,10 @@ jobs:
   # Continue in this run, preserving the Release run number for Android.
   plan:
     needs: master-tag
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     if: >-
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'push' && !github.event.deleted &&
@@ -64,6 +68,7 @@ jobs:
     uses: ./.github/workflows/android-windows.yml
     with:
       release_tag: ${{ needs.plan.outputs.tag }}
+      verified: ${{ needs.plan.outputs.verified == 'true' }}
 
   apple:
     needs: plan
@@ -71,6 +76,7 @@ jobs:
     uses: ./.github/workflows/apple.yml
     with:
       release_tag: ${{ needs.plan.outputs.tag }}
+      verified: ${{ needs.plan.outputs.verified == 'true' }}
 
   bundle:
     name: Verify packages and prepare release files

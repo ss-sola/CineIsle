@@ -103,7 +103,7 @@ def write_checksums(output, files=FILES):
     verify(output, files)
 
 
-def github(method, path, payload=None):
+def github(method, path, payload=None, *, timeout=300):
     """Send the job token only to the two fixed GitHub endpoints. Never follow redirects."""
     file = isinstance(payload, Path)
     host = "uploads.github.com" if file else "api.github.com"
@@ -114,7 +114,7 @@ def github(method, path, payload=None):
     headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                "Accept": "application/vnd.github+json", "User-Agent": "CineIsle-release",
                "Content-Type": content_type}
-    connection = http.client.HTTPSConnection(host, timeout=300)
+    connection = http.client.HTTPSConnection(host, timeout=timeout)
     try:
         connection.request(method, f"/repos/{os.environ['GITHUB_REPOSITORY']}/{path}", body, headers)
         response = connection.getresponse()

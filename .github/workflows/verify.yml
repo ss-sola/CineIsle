@@ -1,37 +1,46 @@
 name: PR verification
+run-name: >-
+  ${{ github.event.action == 'edited' && !github.event.changes.base && 'PR metadata only' ||
+      format('Verify PR #{0} to {1}', github.event.number, github.base_ref) }}
 
 on:
   pull_request:
     branches: [dev/master, master]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.event.pull_request.number }}
+  # A title/body edit must neither cancel a build nor satisfy its required check.
+  group: verify-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'metadata' || 'code' }}
   cancel-in-progress: true
 
 jobs:
   contracts:
+    if: &check_code github.event.action != 'edited' || github.event.changes.base != null
     uses: ./.github/workflows/offline-contracts.yml
   plan:
+    if: *check_code
     uses: ./.github/workflows/release-plan.yml
   builds:
+    if: *check_code
     uses: ./.github/workflows/android-windows.yml
     with:
       release_tag: ''
   apple:
+    if: *check_code
     uses: ./.github/workflows/apple.yml
 
   verify:
-    name: CineIsle / lint, test, types and build
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'PR metadata only' || 'CineIsle / lint, test, types and build' }}
     needs: [contracts, plan, builds, apple]
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Require every check to succeed
+      # The release plan reads this successful step from the Actions jobs API.
+      - name: Verify source tree ${{ needs.plan.outputs.tree }}
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |

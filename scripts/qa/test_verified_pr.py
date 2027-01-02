@@ -1,0 +1,99 @@
+"""Offline coverage for release-time reuse of PR checks."""
+import unittest
+
+from scripts.qa import verified_pr
+
+
+REPO = "owner/CineIsle"
+COMMIT, HEAD, TREE = (c * 40 for c in "abc")
+
+
+class VerifiedPRTests(unittest.TestCase):
+    def setUp(self):
+        self.pr = {
+            "number": 7, "merged_at": "2026-12-30T00:00:00Z", "merge_commit_sha": COMMIT,
+            "base": {"repo": {"full_name": REPO}, "ref": "dev/master"},
+            "head": {"repo": {"full_name": REPO}, "sha": HEAD},
+        }
+        self.run = {
+            "id": 123, "run_number": 10, "run_attempt": 2, "pull_requests": [],
+            "path": ".github/workflows/verify.yml", "display_title": "Verify PR #7 to dev/master",
+            "head_sha": HEAD, "head_repository": {"full_name": REPO},
+            "event": "pull_request", "status": "completed", "conclusion": "success",
+        }
+        self.step = {"name": f"Verify source tree {TREE}", "conclusion": "success"}
+        self.job = {"name": "CineIsle / lint, test, types and build",
+                    "conclusion": "success", "steps": [self.step]}
+        self.pulls = [self.pr]
+        self.runs = [self.run]
+        self.responses = {
+            f"commits/{COMMIT}/pulls": self.pulls,
+            f"actions/workflows/verify.yml/runs?event=pull_request&head_sha={HEAD}":
+                {"workflow_runs": self.runs},
+            "actions/runs/123/attempts/2/jobs": {"jobs": [self.job]},
+        }
+
+    def lookup(self, tag="v1.2.1", tree=TREE):
+        def get(path):
+            self.assertIn(path, self.responses)
+            return self.responses[path]
+        return verified_pr.lookup(get, REPO, tag, COMMIT, tree)
+
+    def test_merge_commit_after_branch_cleanup_and_metadata_edit(self):
+        self.runs.insert(0, dict(self.run, display_title="PR metadata only", run_number=11))
+        self.assertEqual(self.lookup(), 123)
+        self.assertEqual(self.lookup("v1.2.1-rc.1"), 123)
+
+    def test_squash_commit_on_master(self):
+        self.pr["base"]["ref"] = "master"
+        self.run["display_title"] = "Verify PR #7 to master"
+        self.assertEqual(self.lookup("v1.3.0"), 123)
+        self.assertIsNone(self.lookup("v1.2.1"))
+
+    def test_merge_tree_not_just_head_must_match(self):
+        self.assertIsNone(self.lookup(tree=HEAD))
+        self.assertIsNone(self.lookup(tree=""))
+
+    def test_missing_or_ambiguous_merge(self):
+        self.pulls.append(self.pr.copy())
+        self.assertIsNone(self.lookup())
+        self.pulls.clear()
+        self.assertIsNone(self.lookup())
+
+    def test_fork_wrong_commit_or_unmerged_pr(self):
+        for key, value in (("head", {"repo": {"full_name": "fork/CineIsle"}, "sha": HEAD}),
+                           ("head", {"repo": None}), ("merged_at", None), ("merge_commit_sha", HEAD)):
+            with self.subTest(key=key):
+                self.pulls[0] = dict(self.pr, **{key: value})
+                self.assertIsNone(self.lookup())
+
+    def test_unrelated_workflow_or_run(self):
+        for key, value in (("event", "push"), ("path", ".github/workflows/other.yml"),
+                           ("display_title", "Verify PR #8 to dev/master"), ("head_sha", COMMIT),
+                           ("head_repository", {"full_name": "fork/CineIsle"})):
+            with self.subTest(key=key):
+                self.runs[0] = dict(self.run, **{key: value})
+                self.assertIsNone(self.lookup())
+
+    def test_newer_unsuccessful_run_forces_full_checks(self):
+        for status, result in (("in_progress", None), ("completed", "cancelled"), ("completed", "failure")):
+            with self.subTest(result=result):
+                self.runs[1:] = [dict(self.run, run_number=11, status=status, conclusion=result)]
+                self.assertIsNone(self.lookup())
+
+    def test_required_gate_and_tree_step_must_both_succeed(self):
+        for item in (self.job, self.step):
+            for key, value in (("name", "other"), ("conclusion", "skipped"), ("conclusion", "failure")):
+                with self.subTest(key=key, value=value):
+                    original = item[key]
+                    item[key] = value
+                    self.assertIsNone(self.lookup())
+                    item[key] = original
+
+    def test_unavailable_or_incomplete_api_forces_full_checks(self):
+        for error in (TimeoutError(), RuntimeError("HTTP 403"), ValueError("Invalid JSON")):
+            def unavailable(path):
+                raise error
+            self.assertIsNone(verified_pr.lookup(unavailable, REPO, "v1.2.1", COMMIT, TREE))
+        self.run.clear()
+        self.assertIsNone(self.lookup())
