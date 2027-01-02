@@ -22,14 +22,69 @@ class ReleaseAsset {
   final Uri url;
   final int bytes;
   final String digest;
-  String get size => '${(bytes / 1048576).toStringAsFixed(1)} MB';
+  String get size => bytes < 1024
+      ? '$bytes B'
+      : bytes < 1048576
+      ? '${(bytes / 1024).toStringAsFixed(1)} KB'
+      : '${(bytes / 1048576).toStringAsFixed(1)} MB';
 }
 
 class AppRelease {
-  const AppRelease(this.version, this.date, this.notes, this.asset);
+  const AppRelease(
+    this.version,
+    this.date,
+    this.notes,
+    this.asset, {
+    this.patch,
+  });
   final Version version;
   final String date, notes;
-  final ReleaseAsset? asset;
+  final ReleaseAsset? asset, patch;
+}
+
+ReleaseAsset? _asset(List files, String tag, String name) {
+  final matches = files.whereType<Map>().where((file) => file['name'] == name);
+  if (matches.length != 1) return null;
+  final file = matches.single;
+  final size = file['size'], digest = file['digest'];
+  final url = Uri.https(
+    'github.com',
+    '/$repository/releases/download/$tag/$name',
+  );
+  if (file['state'] != 'uploaded' ||
+      file['browser_download_url'] != url.toString() ||
+      size is! int ||
+      size <= 0 ||
+      size > 512 * 1024 * 1024 ||
+      digest is! String ||
+      !RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(digest)) {
+    return null;
+  }
+  return ReleaseAsset(url, size, digest.substring(7));
+}
+
+// Older Releases put installation guides, checksums and file lists after the
+// changes. Keep normal Markdown intact for Releases without that appendix.
+String _releaseNotes(Object? raw) {
+  const empty = '此版本暂无更新说明。';
+  if (raw is! String) return empty;
+  final body = raw.replaceAll(RegExp(r'<!--[\s\S]*?-->'), '').trim();
+  final guide = RegExp(
+    r'^#{1,6}[ \t]+(?:安装与更新|选择下载文件)[ \t]*\r?$',
+    multiLine: true,
+  ).firstMatch(body);
+  if (guide == null) return body.isEmpty ? empty : body;
+  final summary = body.substring(0, guide.start).trim();
+  final changes = const LineSplitter()
+      .convert(summary)
+      .where((line) => line.startsWith('- ') && !line.contains('校验更新清单'))
+      .take(3)
+      .map((line) {
+        final end = line.indexOf('。');
+        return end < 0 ? line : line.substring(0, end + 1);
+      });
+  if (changes.isNotEmpty) return changes.join('\n');
+  return summary.isEmpty ? empty : summary;
 }
 
 // Release notes and attachment metadata are data, never navigation instructions.
@@ -37,6 +92,7 @@ List<AppRelease> parseReleases(
   Object? json,
   String? assetName, {
   required bool previews,
+  Version? installed,
 }) {
   if (json is! List) throw const FormatException();
   final releases = <AppRelease>[];
@@ -57,41 +113,28 @@ List<AppRelease> parseReleases(
       continue;
     final date = DateTime.tryParse('${item['published_at']}');
     if (date == null) continue;
-    final raw = item['body'];
-    final notes = raw is String
-        ? raw.replaceAll(RegExp(r'<!--[\s\S]*?-->'), '').trim()
-        : '';
-    ReleaseAsset? asset;
+    ReleaseAsset? asset, patch;
     final files = item['assets'];
     if (assetName != null && files is List) {
-      final matches = files
-          .whereType<Map>()
-          .where((f) => f['name'] == assetName)
-          .toList();
-      if (matches.length == 1) {
-        final f = matches.single;
-        final size = f['size'], digest = f['digest'];
-        final url = Uri.https(
-          'github.com',
-          '/$repository/releases/download/$tag/$assetName',
-        );
-        if (f['state'] == 'uploaded' &&
-            f['browser_download_url'] == url.toString() &&
-            size is int &&
-            size > 0 &&
-            size <= 512 * 1024 * 1024 &&
-            digest is String &&
-            RegExp(r'^sha256:[0-9a-f]{64}$').hasMatch(digest)) {
-          asset = ReleaseAsset(url, size, digest.substring(7));
-        }
+      asset = _asset(files, tag, assetName);
+      if (asset != null &&
+          installed != null &&
+          version > installed &&
+          !installed.isPreRelease &&
+          assetName.contains('.')) {
+        final stem = assetName.substring(0, assetName.lastIndexOf('.'));
+        final candidate = _asset(files, tag, '$stem-from-$installed.patch');
+        if (candidate != null && candidate.bytes < asset.bytes)
+          patch = candidate;
       }
     }
     releases.add(
       AppRelease(
         version,
         date.toLocal().toIso8601String().substring(0, 10),
-        notes.isEmpty ? '此版本暂无更新说明。' : notes,
+        _releaseNotes(item['body']),
         asset,
+        patch: patch,
       ),
     );
   }
@@ -136,31 +179,33 @@ class ReleaseFeed {
     return req.close();
   }
 
-  Future<List<AppRelease>> fetch(String? assetName, bool previews) => _request(
-    const Duration(seconds: 15),
-    (client) async {
-      final res = await _get(
-        client,
-        Uri.https('api.github.com', '/repos/$repository/releases', {
-          'per_page': '30',
-        }),
-      );
-      if (res.statusCode == 403 || res.statusCode == 429)
-        throw const UpdateFailure('GitHub 暂时限制了访问，请稍后重试。');
-      if (res.statusCode != 200) throw const UpdateFailure('无法读取 GitHub 发布记录。');
-      final data = <int>[];
-      await for (final chunk in res.timeout(const Duration(seconds: 10))) {
-        if (data.length + chunk.length > 2 * 1024 * 1024)
-          throw const FormatException();
-        data.addAll(chunk);
-      }
-      return parseReleases(
-        jsonDecode(utf8.decode(data)),
-        assetName,
-        previews: previews,
-      );
-    },
-  );
+  Future<List<AppRelease>> fetch(
+    String? assetName,
+    bool previews, {
+    Version? installed,
+  }) => _request(const Duration(seconds: 15), (client) async {
+    final res = await _get(
+      client,
+      Uri.https('api.github.com', '/repos/$repository/releases', {
+        'per_page': '30',
+      }),
+    );
+    if (res.statusCode == 403 || res.statusCode == 429)
+      throw const UpdateFailure('GitHub 暂时限制了访问，请稍后重试。');
+    if (res.statusCode != 200) throw const UpdateFailure('无法读取 GitHub 发布记录。');
+    final data = <int>[];
+    await for (final chunk in res.timeout(const Duration(seconds: 10))) {
+      if (data.length + chunk.length > 2 * 1024 * 1024)
+        throw const FormatException();
+      data.addAll(chunk);
+    }
+    return parseReleases(
+      jsonDecode(utf8.decode(data)),
+      assetName,
+      previews: previews,
+      installed: installed,
+    );
+  });
 
   Future<File> download(
     ReleaseAsset asset,

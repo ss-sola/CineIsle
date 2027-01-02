@@ -8,7 +8,7 @@ iOS 设备版、iOS 模拟器和 macOS 分别使用独立的 GitHub Actions 作�
 
 ## 安装与验证
 
-在运行详情页的 Artifacts 下载对应文件，解压外层 ZIP。推送版本标签时也会自动构建。测试包保留 14 天，包内附 SHA-256 校验清单。
+在运行详情页的 Artifacts 下载对应文件，解压外层 ZIP。合入 `master` 自动打标签或从 `dev/master` 推送补丁标签时，Apple 构建由 [Release 工作流](https://github.com/ss-sola/CineIsle/actions/workflows/release.yml) 调用。发布构建的测试包在对应的 Release 运行中下载。测试包保留 14 天，包内附 SHA-256 校验清单。
 
 ### Mac
 

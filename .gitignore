@@ -60,5 +60,7 @@ download/
 !/docs/source-api-v1.ts
 !/docs/windows-portable.txt
 !/docs/apple-checks.md
+!/docs/player.png
+!/docs/user-guide.md
 !/docs/plugin-guide.md
 /scripts/qa/prototype.mjs

@@ -20,6 +20,7 @@ ABIS = ("arm64-v8a", "x86_64")
 APKS = {f"CineIsle-{tier}{abi}.apk": f"CineIsle-Android-{tier}{abi}.apk"
         for tier in ("", "7-8-") for abi in ABIS}
 FILES = (*APKS.values(), PLAYER, PLUGINS)
+INSTALLERS = (PLAYER, *APKS.values())
 VERSION = re.compile(r"^version: ([^\s+]+)(\+\d+)?[ \t]*$", re.MULTILINE)
 
 
@@ -90,10 +91,16 @@ def stage(artifacts, output):
     write_checksums(output)
 
 
-def write_checksums(output):
-    checksums = "".join(f"{sha(output / name)}  {name}\n" for name in sorted(FILES))
+def patch_name(installer, base):
+    if installer not in INSTALLERS or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", base):
+        raise ValueError("Invalid patch base or installer")
+    return f"{Path(installer).stem}-from-{version(base)}.patch"
+
+
+def write_checksums(output, files=FILES):
+    checksums = "".join(f"{sha(output / name)}  {name}\n" for name in sorted(files))
     (output / CHECKSUMS).write_bytes(checksums.encode("ascii"))
-    verify(output, FILES)
+    verify(output, files)
 
 
 def github(method, path, payload=None):
@@ -102,6 +109,7 @@ def github(method, path, payload=None):
     host = "uploads.github.com" if file else "api.github.com"
     body = payload.read_bytes() if file else json.dumps(payload).encode() if payload else None
     content_type = {".zip": "application/zip", ".apk": "application/vnd.android.package-archive",
+                    ".patch": "application/octet-stream",
                     ".txt": "text/plain"}[payload.suffix] if file else "application/json"
     headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                "Accept": "application/vnd.github+json", "User-Agent": "CineIsle-release",
@@ -130,23 +138,174 @@ def find_release(api, tag):
         page += 1
 
 
+def core(tag):
+    return tuple(map(int, version(tag).split("-", 1)[0].split(".")))
+
+
+def head(api, branch):
+    obj = api("GET", f"git/ref/heads/{branch}")["object"]
+    if obj["type"] != "commit":
+        raise ValueError(f"Missing {branch} commit")
+    return obj["sha"]
+
+
+def version_tags(api):
+    """GitHub lists the target commit for both annotated and lightweight tags."""
+    tags = {}
+    page = 1
+    while True:
+        items = api("GET", f"tags?per_page=100&page={page}")
+        for item in items:
+            try:
+                version(item["name"])
+            except ValueError:
+                continue
+            tags[item["name"]] = item["commit"]["sha"]
+        if len(items) < 100:
+            return tags
+        page += 1
+
+
+def master_base(api, tags, commit):
+    stable = [tag for tag, sha in tags.items() if sha == commit and "-" not in tag]
+    series = [tag for tag in stable if core(tag)[2] == 0]
+    if len(series) == 1:
+        return core(series[0])
+    # Before the branch split master was initialized at an already published
+    # patch (v0.9.7). A new, unverified patch tag must never establish a line.
+    if not series:
+        published = []
+        for tag in stable:
+            release = find_release(api, tag)
+            if release and not release["draft"] and not release["prerelease"]:
+                published.append(tag)
+        if len(published) == 1:
+            return core(published[0])
+    raise ValueError("Expected one stable version on the previous master commit")
+
+
+def check_series(base, target):
+    if target[:2] <= base[:2]:
+        raise ValueError("master must advance at least the minor version")
+    if target[0] > base[0] and target[1] != 0:
+        raise ValueError("A major release must reset the minor version to zero")
+
+
+def master_candidate(api, tags, previous, requested):
+    base = master_base(api, tags, previous)
+    target = core(requested)
+    if target[:2] <= base[:2]:
+        return f"v{base[0]}.{base[1] + 1}.0"
+    if target[2] or "-" in requested:
+        raise ValueError("A new master series must start with a stable X.Y.0")
+    check_series(base, target)
+    return "v" + version(requested)
+
+
+def master_parent(api, commit):
+    parents = api("GET", f"git/commits/{commit}")["parents"]
+    if len(parents) != 1:
+        raise ValueError("A master release requires a single squash commit")
+    return parents[0]["sha"]
+
+
+def check_name(tags, tag, commit):
+    name = version(tag)
+    for other in (name, "v" + name):
+        if other in tags and (other != tag or tags[other] != commit):
+            raise ValueError(f"Version {name} is already tagged")
+    if commit and core(tag)[2] == 0 and any(
+        sha == commit and "-" not in key and key != tag for key, sha in tags.items()
+    ):
+        raise ValueError("This master commit already has another stable version")
+
+
+def tag_master(api, commit, previous, requested):
+    if head(api, "master") != commit or master_parent(api, commit) != previous:
+        raise ValueError("Expected the new master tip and its previous commit")
+    tags = version_tags(api)
+    tag = master_candidate(api, tags, previous, requested)
+    check_name(tags, tag, commit)
+    if tag not in tags:
+        # Create only. Never force, replace or delete an existing tag.
+        api("POST", "git/refs", {"ref": "refs/tags/" + tag, "sha": commit})
+    check_tag(api, tag, commit)
+    return tag
+
+
 def check_tag(api, tag, commit):
-    master = api("GET", "git/ref/heads/master")["object"]
-    if master["type"] != "commit" or master["sha"] != commit:
-        raise ValueError("Release tags must point at the current master commit")
+    number = core(tag)
+    branch = "master" if number[2] == 0 else "dev/master"
+    if head(api, branch) != commit:
+        raise ValueError(f"Release tag {tag} must point at the current {branch} commit")
     obj = api("GET", f"git/ref/tags/{tag}")["object"]
     while obj["type"] == "tag":  # Annotated tags point to tag objects.
         obj = api("GET", "git/tags/" + obj["sha"])["object"]
     if obj["type"] != "commit" or obj["sha"] != commit:
         raise ValueError("The tag no longer matches the tested commit")
+    tags = version_tags(api)
+    check_name(tags, tag, commit)
+    if branch == "master":
+        base = master_base(api, tags, master_parent(api, commit))
+        check_series(base, number)
+    else:
+        base = master_base(api, tags, head(api, "master"))
+        if number[:2] != base[:2] or number <= base:
+            raise ValueError("dev/master can only advance the patch of the current master series")
+        for key in tags:
+            if key != tag and "-" not in key:
+                existing = core(key)
+                if existing[:2] == base[:2] and existing >= number:
+                    raise ValueError("Patch version must advance the current release line")
 
 
-def publish(tag, commit, directory, api=github, signed=False, windows_sha256=None):
+def check_push(ref, tag):
+    if os.environ.get("GITHUB_EVENT_NAME") != "push" or not (
+        ref == "refs/tags/" + tag or
+        (ref == "refs/heads/master" and core(tag)[2] == 0 and "-" not in tag)
+    ):
+        raise ValueError("Publication requires a tag push or a master merge")
+
+
+def app_version():
+    value = VERSION.search((ROOT / "apps/player/pubspec.yaml").read_text("utf8"))
+    if not value:
+        raise ValueError("Missing Flutter app version")
+    return version(value[1])
+
+
+def release_notes(tag, root=ROOT):
+    """The hidden draft marker is appended separately from the public summary."""
+    name = version(tag)
+    sections = {}
+    active = None
+    for line in (root / "CHANGELOG.md").read_text("utf8").splitlines():
+        if line.startswith("## "):
+            active = line[3:].strip().removeprefix("v")
+            sections[active] = []
+        elif active is not None and line.startswith("- "):
+            sections[active].append(line.strip())
+    notes = sections.get(name, sections.get("未发布", []))
+    return "\n".join(notes[:3]) or f"映屿 {name} 已发布。"
+
+
+def publish(tag, commit, directory, api=github, signed=False, windows_sha256=None,
+            checksums_sha256=None):
     if not signed:
         raise ValueError("A verified Android release signature is required")
     name = version(tag)
     prerelease = "-" in name
-    verify(directory, FILES)
+    patches = sorted(p.name for p in directory.glob("*.patch"))
+    if patches or checksums_sha256 is not None:
+        if checksums_sha256 != sha(directory / CHECKSUMS):
+            raise ValueError("Release manifest differs from the verified bundle")
+    if patches:
+        base = patches[0].rpartition("-from-")[2].removesuffix(".patch")
+        allowed = {patch_name(installer, base) for installer in INSTALLERS}
+        if not set(patches) <= allowed:
+            raise ValueError("Unexpected patch attachment")
+    files = (*FILES, *patches)
+    verify(directory, files)
     # Compare the downloaded asset to the signing job's output, independent
     # of the checksum file that travelled in the same archive.
     if windows_sha256 != sha(directory / PLAYER):
@@ -162,19 +321,11 @@ def publish(tag, commit, directory, api=github, signed=False, windows_sha256=Non
     if not release:
         release = api("POST", "releases", {
             "tag_name": tag, "target_commitish": commit, "name": f"CineIsle {name}",
-            "draft": True, "prerelease": prerelease, "generate_release_notes": True,
-            "body": "### 安装与更新\n\n"
-                    "- Windows x64 请完整解压 `CineIsle-Windows-x64.zip`，运行 `CineIsle/cineisle.exe`。\n"
-                    "- Windows 应用内更新会核对发布签名。请保留 `maintenance.txt`、`maintenance.sig` 和 `CineIsleMaintenance.exe`。旧版首次升级请手动安装。\n"
-                    "- Android 手机通常选择 `arm64-v8a`，x86_64 模拟器选择 `x86_64`。"
-                    "Android 9 及以上请选择普通 APK，支持从官方 v0.9.2 轮换到项目固定签名。\n"
-                    "- Android 7 和 8 请下载文件名带 `7-8` 的兼容包。首次切换签名请先备份数据。\n"
-                    "- 请勿用 Actions 临时签名的测试包覆盖已安装的正式版本。\n"
-                    "- 片源独立安装。在「片源 → 添加片源」中导入 `CineIsle-plugins.zip`。\n"
-                    "- 用 `SHA256SUMS.txt` 校验下载文件。\n\n" + marker,
+            "draft": True, "prerelease": prerelease, "generate_release_notes": False,
+            "body": release_notes(name) + "\n\n" + marker,
         })
     endpoint = f"releases/{release['id']}"
-    expected = {n: "sha256:" + sha(directory / n) for n in (*FILES, CHECKSUMS)}
+    expected = {n: "sha256:" + sha(directory / n) for n in (*files, CHECKSUMS)}
 
     def verified_assets():
         current = api("GET", endpoint)
@@ -206,16 +357,29 @@ def publish(tag, commit, directory, api=github, signed=False, windows_sha256=Non
 if __name__ == "__main__":
     command, = sys.argv[1:]
     tag = os.environ.get("RELEASE_TAG", "")
-    if command == "plan":
-        if not tag:
-            tag = "v" + VERSION.search((ROOT / "apps/player/pubspec.yaml").read_text("utf8"))[1]
+    if command == "tag-master":
+        if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/heads/master":
+            raise ValueError("Only a master merge can create a release tag")
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf8"))
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        if event["created"] or event["deleted"] or event["forced"] or event["after"] != commit:
+            raise ValueError("Not a regular update to master")
+        tag = tag_master(github, commit, event["before"], app_version())
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
+            print("tag=" + tag, file=output)
+    elif command == "plan":
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "master":
+            tags = version_tags(github)
+            tag = master_candidate(github, tags, head(github, "master"), app_version())
+            check_name(tags, tag, None)
+            print(f"Planned master release: {tag}")
+        elif not tag:
+            tag = "v" + app_version()
         version(tag)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
             print("tag=" + tag, file=output)
     elif command == "check-tag":
-        version(tag)
-        if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/tags/" + tag:
-            raise ValueError("Release checks require a tag push")
+        check_push(os.environ["GITHUB_REF"], tag)
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         check_tag(github, tag, commit)
     elif command == "set-version":
@@ -234,10 +398,10 @@ if __name__ == "__main__":
                 print("sha256=" + digest, file=output_file)
         print(f"Verified signed Windows inventory for {tag}. Package SHA-256 {digest}")
     elif command == "publish":
-        if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/tags/" + tag:
-            raise ValueError("Publication requires a tag push")
+        check_push(os.environ["GITHUB_REF"], tag)
         publish(tag, os.environ["TESTED_COMMIT"], Path("release"),
                 signed=os.environ.get("SIGNED_APKS") == "true",
-                windows_sha256=os.environ.get("SIGNED_WINDOWS_SHA256"))
+                windows_sha256=os.environ.get("SIGNED_WINDOWS_SHA256"),
+                checksums_sha256=os.environ["BUNDLE_CHECKSUMS_SHA256"])
     else:
         raise ValueError("Unknown release command")

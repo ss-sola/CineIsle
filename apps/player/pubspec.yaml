@@ -1,7 +1,7 @@
 name: cineisle
 description: A cross-platform source-based video player.
 publish_to: none
-version: 0.9.7+19
+version: 0.9.8+20
 environment:
   sdk: '>=3.13.0 <4.0.0'
 resolution: workspace

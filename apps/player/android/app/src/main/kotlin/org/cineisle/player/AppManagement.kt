@@ -27,6 +27,10 @@ class AppManagement(private val activity: Activity, engine: FlutterEngine) {
             try {
                 when (call.method) {
                     "device" -> result.success(mapOf("sdk" to sdk, "abi" to abi))
+                    "installedApk" -> {
+                        val info = activity.applicationInfo
+                        result.success(if (info.splitSourceDirs.isNullOrEmpty()) info.sourceDir else null)
+                    }
                     "uninstall" -> {
                         activity.startActivity(Intent(Intent.ACTION_DELETE, self))
                         result.success(null)

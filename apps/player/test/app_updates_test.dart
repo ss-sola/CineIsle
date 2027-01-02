@@ -37,7 +37,11 @@ class _Feed extends ReleaseFeed {
   String? body;
   int calls = 0;
   @override
-  Future<List<AppRelease>> fetch(String? name, bool previews) async {
+  Future<List<AppRelease>> fetch(
+    String? name,
+    bool previews, {
+    Version? installed,
+  }) async {
     calls++;
     return parseReleases(
       [
@@ -45,6 +49,7 @@ class _Feed extends ReleaseFeed {
       ],
       name,
       previews: previews,
+      installed: installed,
     );
   }
 }
@@ -61,6 +66,39 @@ class _Desktop extends UpdatePlatform {
 }
 
 void main() {
+  test(
+    'legacy announcements show the changes without installation appendices',
+    () {
+      String notes(String body) => parseReleases(
+        [
+          {..._release('v0.9.7'), 'body': body},
+        ],
+        windowsAsset,
+        previews: false,
+      ).single.notes;
+      expect(
+        notes(
+          '### 映屿 0.9.7\n\n- 应用内更新。默认启动时检查。\n'
+          '- Windows 正式版使用签名校验更新清单和程序文件。\n'
+          '- **片源测速**。测速计算方式。\n- 可以边下边播。\n- 其他细节。\n'
+          '\n### 安装与更新\n\n- 安装说明\n<!-- internal -->',
+        ),
+        '- 应用内更新。\n- **片源测速**。\n- 可以边下边播。',
+      );
+      expect(
+        notes(
+          '### 本版更新\r\n- 耳机断开时自动暂停。\r\n'
+          '### 选择下载文件\r\n| 平台 | 安装包 |',
+        ),
+        '- 耳机断开时自动暂停。',
+      );
+      expect(
+        notes('- 原画与增强可随时切换。\n\n<!-- cineisle-release:abc -->'),
+        '- 原画与增强可随时切换。',
+      );
+    },
+  );
+
   test('marker-only releases keep the empty announcement fallback', () {
     final release = {
       ..._release('1.0.0'),

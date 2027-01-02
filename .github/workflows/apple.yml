@@ -1,6 +1,10 @@
 name: Apple
 on:
   workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       platform:
@@ -14,8 +18,7 @@ on:
         default: macos-26-intel
         options: [macos-26-intel, macos-26]
   push:
-    branches: [dev/master, master]
-    tags: ['v[0-9]*.[0-9]*.[0-9]*', '[0-9]*.[0-9]*.[0-9]*']
+    branches: [dev/master]
     paths:
       - '.github/workflows/apple.yml'
       - 'apps/player/**'
@@ -63,10 +66,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Use the release version from the pushed tag
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+      - name: Use the validated release tag
+        if: github.event_name == 'push' && inputs.release_tag != ''
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 "$GITHUB_WORKSPACE/scripts/release.py" check-tag

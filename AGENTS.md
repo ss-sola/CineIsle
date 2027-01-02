@@ -34,7 +34,13 @@
 - `dev/master` 和 `master` 均通过 PR 更新，合并前必须通过静态分析、类型检查、测试和构建。开发 PR 默认需要一次审批，推送新提交后重新审批。管理员仅可在 PR 内豁免审批，不能跳过必需检查。
 - 开发 PR 建议使用 Merge commit 保留原提交。合并后仅清理本次合入的 `feature/*`，本地和远端的 `feature/test` 必须保留。删除前分别确认待删分支的最新提交已包含在远端 `dev/master` 中。
 - `.github/workflows/branch-hygiene.yml` 只处理本仓库的远端分支。分支已前进、原提交因 Squash 或 Rebase 未被保留时，保留分支供人工核对。
-- `master` 用于打包和创建版本标签。发布 PR 必须来自本仓库的 `dev/master`，检查通过后使用 Squash and merge，每次发布在 `master` 上只新增一条提交。
+- 发布 PR 必须来自本仓库的 `dev/master`，检查通过后使用 Squash and merge 合入 `master`，每次发布只新增一条提交。
+
+## 版本和更新记录
+
+- 版本号为 `X.Y.Z`。主版本 `X`、次版本 `Y` 只能在 `master` 发布。每次合入 `master` 至少提升次版本并将补丁号归零，默认自动创建下一个次版本标签。升主版本时显式指定新的 `X.0.0`。
+- 补丁版本 `Z` 只在 `dev/master` 按需发布，必须沿用当前 `master` 稳定版本的前两段并提高第三段。开发合并不强制打标签。预发布后缀不能改变分支归属。
+- README 仅介绍映屿、使用场景和下载入口。开发与发布流程写入 CONTRIBUTING.md。CHANGELOG.md 和应用更新记录每版用一到三条短句说明用户可感知的变化，不附构建、签名或提交明细。
 
 ## Git 提交信息约束
 
