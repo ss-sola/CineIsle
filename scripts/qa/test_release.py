@@ -16,12 +16,19 @@ from scripts import sign_android, windows_maintenance as maintenance
 
 
 COMMIT = "a" * 40
+PREVIOUS = "c" * 40
 
 
 class FakeGitHub:
-    def __init__(self):
+    def __init__(self, files=r.FILES, base="v1.2.0"):
+        self.files = files
         self.commit = COMMIT
-        self.master = COMMIT
+        self.master = PREVIOUS
+        self.dev = COMMIT
+        self.dev_base = PREVIOUS
+        self.parents = [PREVIOUS]
+        self.tags = {base: PREVIOUS}
+        self.published = []
         self.draft = None
         self.writes = []
         self.annotated = False
@@ -31,17 +38,35 @@ class FakeGitHub:
         if method == "GET":
             if path == "git/ref/heads/master":
                 return {"object": {"type": "commit", "sha": self.master}}
+            if path == "git/ref/heads/dev/master":
+                return {"object": {"type": "commit", "sha": self.dev}}
+            if path == f"compare/{COMMIT}...{self.dev}?per_page=1":
+                return {"status": "ahead" if self.dev_base == COMMIT else "diverged",
+                        "merge_base_commit": {"sha": self.dev_base}}
+            if path == f"git/commits/{self.master}":
+                return {"parents": [{"sha": sha} for sha in self.parents]}
+            if path.startswith("tags?per_page=100&page="):
+                start = (int(path.split("=")[-1]) - 1) * 100
+                return [{"name": name, "commit": {"sha": sha}}
+                        for name, sha in list(self.tags.items())[start:start + 100]]
             if path.startswith("git/ref/tags/"):
                 if self.annotated:
                     return {"object": {"type": "tag", "sha": "tag123"}}
-                return {"object": {"type": "commit", "sha": self.commit}}
+                tag = path.removeprefix("git/ref/tags/")
+                return {"object": {"type": "commit", "sha": self.tags.get(tag, self.commit)}}
             if path == "git/tags/tag123":
                 return {"object": {"type": "commit", "sha": self.commit}}
             if path.startswith("releases?"):
-                return [self.draft] if self.draft else []
+                return self.published + ([self.draft] if self.draft else [])
             if path == "releases/123":
                 return self.draft
         self.writes.append((method, path))
+        if method == "POST" and path == "git/refs":
+            name = data["ref"].removeprefix("refs/tags/")
+            if name in self.tags:
+                raise AssertionError("Ref already exists")
+            self.tags[name] = data["sha"]
+            return data
         if method == "POST" and path == "releases":
             if self.draft or not data["draft"]:
                 raise AssertionError("Expected a single draft")
@@ -53,12 +78,138 @@ class FakeGitHub:
                 "state": "uploaded", "name": data.name, "digest": "sha256:" + r.sha(data),
             })
         elif method == "PATCH" and path == "releases/123":
-            if len(self.draft["assets"]) != len(r.FILES) + 1 or data["draft"]:
+            if len(self.draft["assets"]) != len(self.files) + 1 or data["draft"]:
                 raise AssertionError("Incomplete release")
             self.draft.update(data)
         else:
             raise AssertionError((method, path))
         return self.draft
+
+
+class VersionPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeGitHub()
+
+    def merge(self, requested="1.2.0"):
+        self.api.master = COMMIT
+        self.api.dev = "d" * 40
+        return r.tag_master(self.api, COMMIT, PREVIOUS, requested)
+
+    def test_master_default_minor_and_idempotent_retry(self):
+        self.assertEqual(self.merge(), "v1.3.0")
+        self.assertEqual(self.merge(), "v1.3.0")
+        self.assertEqual(self.api.writes, [("POST", "git/refs")])
+        self.assertEqual(self.api.tags["v1.3.0"], COMMIT)
+        self.assertEqual(self.api.tags["v1.2.0"], PREVIOUS)
+
+    def test_legacy_published_master_baseline_and_stale_pubspec(self):
+        self.api = FakeGitHub(base="v0.9.7")
+        self.api.published.append({"tag_name": "v0.9.7", "draft": False, "prerelease": False})
+        r.check_tag(self.api, "v0.9.8", COMMIT)
+        self.assertEqual(self.merge("0.9.7"), "v0.10.0")
+        self.assertEqual(r.master_candidate(self.api, self.api.tags, COMMIT, "0.9.7"), "v0.11.0")
+
+    def test_explicit_major_and_larger_minor(self):
+        self.assertEqual(self.merge("2.0.0"), "v2.0.0")
+        self.api = FakeGitHub()
+        self.assertEqual(self.merge("1.5.0"), "v1.5.0")
+
+    def test_master_prerelease_is_not_a_second_stable_tag(self):
+        self.assertEqual(self.merge(), "v1.3.0")
+        r.check_tag(self.api, "v1.3.0-rc.1", COMMIT)
+        with self.assertRaisesRegex(ValueError, "another stable version"):
+            r.check_tag(self.api, "v1.4.0", COMMIT)
+
+    def test_only_a_verified_patch_may_survive_a_dev_fast_forward(self):
+        self.api.dev = "d" * 40
+        self.api.dev_base = COMMIT
+        with self.assertRaisesRegex(ValueError, "current dev/master"):
+            r.check_tag(self.api, "v1.2.3", COMMIT)
+        r.check_tag(self.api, "v1.2.3", COMMIT, allow_dev_advance=True)
+        with self.assertRaisesRegex(ValueError, "current master"):
+            r.check_tag(self.api, "v1.3.0", COMMIT, allow_dev_advance=True)
+        self.api.commit = self.api.dev
+        with self.assertRaisesRegex(ValueError, "tested commit"):
+            r.check_tag(self.api, "v1.2.3", COMMIT, allow_dev_advance=True)
+        self.api.dev_base = PREVIOUS
+        with self.assertRaisesRegex(ValueError, "no longer part"):
+            r.check_tag(self.api, "v1.2.3", COMMIT, allow_dev_advance=True)
+
+    def test_master_rejects_wrong_tip_parent_or_conflicting_tags(self):
+        with self.assertRaises(ValueError):
+            r.tag_master(self.api, COMMIT, PREVIOUS, "1.3.0")
+        for parents in [[], ["b" * 40], [PREVIOUS, "b" * 40]]:
+            self.api.parents = parents
+            with self.assertRaises(ValueError):
+                self.merge()
+        self.api.parents = [PREVIOUS]
+        for tag, sha in [("v1.3.0", "b" * 40), ("1.3.0", COMMIT), ("v1.4.0", COMMIT)]:
+            self.api.tags[tag] = sha
+            with self.assertRaises(ValueError):
+                self.merge()
+            self.assertEqual(self.api.tags.pop(tag), sha)
+        self.assertFalse(self.api.writes)
+
+    def test_untagged_or_prerelease_master_cannot_start_a_new_line(self):
+        for tag in ("v1.2.1", "v1.2.0-rc.1", "unrelated"):
+            self.api = FakeGitHub(base=tag)
+            with self.assertRaises(ValueError):
+                self.merge()
+            self.assertFalse(self.api.writes)
+
+    def test_master_merge_cannot_request_a_patch_or_prerelease(self):
+        for tag in ["1.3.1", "2.0.1", "2.1.0", "2.0.0-rc.1"]:
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                self.merge(tag)
+        self.assertFalse(self.api.writes)
+
+    def test_master_refuses_patch_and_non_advancing_series(self):
+        self.api.master = COMMIT
+        self.api.dev = "d" * 40
+        for tag in ["v1.2.1", "1.2.1-rc.1", "1.1.0", "v1.2.0", "0.99.0"]:
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                r.check_tag(self.api, tag, COMMIT)
+        r.check_tag(self.api, "v1.3.0", COMMIT)
+        r.check_tag(self.api, "2.0.0", COMMIT)
+
+    def test_optional_dev_tags_must_advance_the_existing_line(self):
+        self.api.tags["v1.2.4"] = "f" * 40
+        for tag in ("v1.2.5", "1.2.7", "1.2.5-rc.1"):
+            r.check_tag(self.api, tag, COMMIT)
+        for tag in ("v1.2.3", "v1.2.4", "1.2.4-rc.1", "1.3.0", "v1.3.1", "1.1.9", "v2.0.1"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                r.check_tag(self.api, tag, COMMIT)
+        self.api.tags["1.2.5"] = COMMIT
+        with self.assertRaisesRegex(ValueError, "already tagged"):
+            r.check_tag(self.api, "v1.2.5", COMMIT)
+        self.assertFalse(self.api.writes)
+
+    def test_older_tag_pages_are_read_and_unrelated_names_ignored(self):
+        self.api.tags = {f"build-{i}": COMMIT for i in range(100)}
+        self.api.tags["1.9.0"] = PREVIOUS
+        self.assertEqual(self.merge("1.9.7"), "v1.10.0")
+
+    def test_only_push_of_the_matching_tag_or_master_can_publish(self):
+        with patch.object(os, "environ", {"GITHUB_EVENT_NAME": "push"}):
+            r.check_push("refs/heads/master", "v1.3.0")
+            r.check_push("refs/tags/v1.2.1", "v1.2.1")
+            for ref, tag in [("refs/heads/master", "v1.2.1"),
+                             ("refs/heads/master", "v1.3.0-rc.1"),
+                             ("refs/heads/dev/master", "v1.2.1"),
+                             ("refs/tags/v1.2.2", "v1.2.1")]:
+                with self.assertRaises(ValueError):
+                    r.check_push(ref, tag)
+        with patch.object(os, "environ", {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            with self.assertRaises(ValueError):
+                r.check_push("refs/heads/master", "v1.3.0")
+
+    def test_notes_prefer_current_version_then_short_unreleased_summary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "CHANGELOG.md").write_text(
+                "# 更新记录\n## 未发布\n- A\n- B\n- C\n- D\n## 1.2.4\n- 已发布\n", "utf8")
+            self.assertEqual(r.release_notes("v1.2.4", root), "- 已发布")
+            self.assertEqual(r.release_notes("1.3.0", root), "- A\n- B\n- C")
 
 
 class ReleaseTest(unittest.TestCase):
@@ -131,6 +282,20 @@ class ReleaseTest(unittest.TestCase):
         r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertEqual(len(self.api.writes), len(r.FILES) + 3)
 
+    def test_master_merge_publishes_exactly_one_minor_release(self):
+        self.api.master = COMMIT
+        self.api.dev = "d" * 40
+        r.stage(self.artifacts, self.output)
+        for _ in range(2):
+            tag = r.tag_master(self.api, COMMIT, PREVIOUS, "1.2.9")
+            r.publish(tag, COMMIT, self.output, self.api, signed=True,
+                      windows_sha256=r.sha(self.output / r.PLAYER),
+                      checksums_sha256=r.sha(self.output / r.CHECKSUMS))
+        self.assertEqual(self.api.draft["tag_name"], "v1.3.0")
+        self.assertFalse(self.api.draft["draft"])
+        self.assertEqual(self.api.writes.count(("POST", "git/refs")), 1)
+        self.assertEqual(self.api.writes.count(("POST", "releases")), 1)
+
     def test_retry_finishes_only_missing_assets_and_preserves_latest(self):
         r.stage(self.artifacts, self.output)
         self.api.fail_upload = r.PLUGINS
@@ -153,10 +318,10 @@ class ReleaseTest(unittest.TestCase):
             r.publish("1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertFalse(self.api.writes)
 
-    def test_tag_outside_master_cannot_create_a_draft(self):
+    def test_patch_outside_dev_master_cannot_create_a_draft(self):
         r.stage(self.artifacts, self.output)
-        self.api.master = "b" * 40
-        with self.assertRaisesRegex(ValueError, "master"):
+        self.api.dev = "b" * 40
+        with self.assertRaisesRegex(ValueError, "dev/master"):
             r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True,
                       windows_sha256=r.sha(self.output / r.PLAYER))
         self.assertFalse(self.api.writes)
@@ -197,12 +362,12 @@ class ReleaseTest(unittest.TestCase):
                                            "CINEISLE_ANDROID_STORE_PASSWORD": "example"})
         r.verify(self.output, r.FILES)
 
-    def test_configured_signing_note(self):
+    def test_release_body_only_contains_the_summary_and_retry_marker(self):
         r.stage(self.artifacts, self.output)
         r.publish("v1.2.3", COMMIT, self.output, self.api, signed=True, windows_sha256=r.sha(self.output / r.PLAYER))
-        self.assertNotIn("临时开发签名", self.api.draft["body"])
-        self.assertIn("固定签名", self.api.draft["body"])
-        self.assertIn("7-8", self.api.draft["body"])
+        self.assertEqual(self.api.draft["body"], r.release_notes("1.2.3") + f"\n\n<!-- cineisle-release:{COMMIT} -->")
+        self.assertFalse(self.api.draft["generate_release_notes"])
+        self.assertNotIn("安装与更新", self.api.draft["body"])
 
     def test_both_android_generations_are_required(self):
         self.assertEqual(len(r.APKS), 4)
@@ -272,8 +437,8 @@ class ReleaseTest(unittest.TestCase):
             z.writestr(maintenance.PREFIX + "data/app.so", b"application")
             body = maintenance.inventory(z, "0.9.7", pin)
             z.writestr(maintenance.PREFIX + maintenance.INVENTORY, body)
-        with patch.dict(os.environ, {"CINEISLE_WINDOWS_RSA_MODULUS": pin,
-                                     "CINEISLE_WINDOWS_KEY_BASE64": base64.b64encode(key).decode()}):
+        with patch.object(os, "environ", dict(os.environ, CINEISLE_WINDOWS_RSA_MODULUS=pin,
+                                              CINEISLE_WINDOWS_KEY_BASE64=base64.b64encode(key).decode())):
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 maintenance.sign(archive, "0.9.8")
             maintenance.sign(archive, "0.9.7")
@@ -294,7 +459,7 @@ class ReleaseTest(unittest.TestCase):
                     maintenance.inventory(archive, '1.0.0', '')
 
     def test_windows_signing_requires_public_pin(self):
-        with patch.dict(os.environ, {'CINEISLE_WINDOWS_RSA_MODULUS': ''}):
+        with patch.object(os, "environ", dict(os.environ, CINEISLE_WINDOWS_RSA_MODULUS="")):
             with self.assertRaisesRegex(ValueError, 'public key'):
                 maintenance.sign(self.output / r.PLAYER, '1.0.0')
 

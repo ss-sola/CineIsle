@@ -16,11 +16,26 @@ internal static class Maintenance {
     const long Limit = 1024L * 1024 * 1024;
     static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+    // Only --check may cancel. Never interrupt a live file replacement.
+    static string cancelMarker;
+    static readonly Stopwatch cancelPoll = new Stopwatch();
+    static void CheckCancellation() {
+        if (cancelMarker == null || (cancelPoll.IsRunning && cancelPoll.ElapsedMilliseconds < 50)) return;
+        cancelPoll.Restart();
+        if (File.Exists(cancelMarker)) throw new OperationCanceledException();
+    }
+    sealed class CheckedInput : FileStream {
+        internal CheckedInput(string path) : base(path, FileMode.Open, FileAccess.Read, FileShare.Read) {}
+        public override int Read(byte[] buffer, int offset, int count) {
+            CheckCancellation();
+            return base.Read(buffer, offset, count);
+        }
+    }
     static void Require(bool ok) { if (!ok) throw new InvalidDataException(); }
     static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
     static string Hash(byte[] bytes) { using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(bytes)); }
     static string FileHash(string path) {
-        using (var input = File.OpenRead(path)) using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(input));
+        using (var input = new CheckedInput(path)) using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(input));
     }
     static void NoLink(string path) {
         try { Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0); }
@@ -112,6 +127,7 @@ internal static class Maintenance {
         using (var input = entry.Open()) {
             int n;
             while ((n = input.Read(buf, 0, buf.Length)) > 0) {
+                CheckCancellation();
                 Require((count += n) <= entry.Length);
                 output.Write(buf, 0, n);
             }
@@ -124,14 +140,23 @@ internal static class Maintenance {
             return output.ToArray();
         }
     }
-    static Inventory Prepare(string archive, string expected, string current, string stage) {
+    static Inventory Prepare(string archive, string expected, Inventory current, string stage,
+                             HashSet<string> retained) {
         Require(new FileInfo(archive).Length <= Limit / 2);
         using (var input = File.OpenRead(archive)) using (var zip = new ZipArchive(input, ZipArchiveMode.Read)) {
             var next = new Inventory(Read(zip, ListName, 2097152), Read(zip, Signature, 384), false);
-            Require(next.Version == expected && Newer(expected, current));
+            Require(next.Version == expected && Newer(expected, current.Version));
+            bool patch = Path.GetFileName(archive) == "CineIsle-Windows-x64-from-" + current.Version + ".patch";
+            bool marker = false;
             var missing = new HashSet<string>(next.Files.Keys, StringComparer.Ordinal);
             long remaining = Limit + 2097152 + 384;
             foreach (var e in zip.Entries) {
+                if (e.FullName == "CineIsle/delta.txt") {
+                    Require(patch && !marker && Utf8.GetString(Read(zip, "delta.txt", 128)) ==
+                        "CineIsle-delta-v1\t" + current.Files[ListName] + "\n");
+                    marker = true;
+                    continue;
+                }
                 if (e.FullName == "CineIsle/plugins/" || e.FullName == "CineIsle/download/") {Require(e.Length == 0); continue;}
                 Require(e.FullName.StartsWith("CineIsle/", StringComparison.Ordinal));
                 var name = e.FullName.Substring(9);
@@ -143,7 +168,14 @@ internal static class Maintenance {
                 remaining -= e.Length;
                 Require(FileHash(path) == next.Files[name]);
             }
-            Require(missing.Count == 0);
+            Require(patch == marker);
+            // A partial ZIP may omit only files authenticated by BOTH inventories.
+            // Run checks the actual installed bytes before any files are moved.
+            foreach (string name in missing) {
+                string digest;
+                Require(patch && current.Files.TryGetValue(name, out digest) && digest == next.Files[name]);
+                retained.Add(name);
+            }
             return next;
         }
     }
@@ -161,11 +193,18 @@ internal static class Maintenance {
         Directory.CreateDirectory(work);
         bool preserve = false;
         try {
-            var next = args.Length == 0 ? null : Prepare(args[0],args[1],old.Version,stage);
+            if (check && args.Length == 2 && args[0].EndsWith(".patch", StringComparison.Ordinal)) {
+                cancelMarker = args[0] + ".cancel";
+                CheckCancellation();
+            }
+            var retained = new HashSet<string>(Names);
+            var next = args.Length == 0 ? null : Prepare(args[0],args[1],old,stage,retained);
             var managed = new List<string>();
             foreach (var file in old.Files) {
                 var path = Inside(root,file.Key);
-                if (File.Exists(path) && FileHash(path) == file.Value) managed.Add(file.Key);
+                if (File.Exists(path) && FileHash(path) == file.Value) {
+                    if (!retained.Contains(file.Key)) managed.Add(file.Key);
+                }
                 else Require(next == null); // Never overwrite a modified installation.
             }
             if (next != null) foreach (var name in next.Files.Keys) {
@@ -177,7 +216,11 @@ internal static class Maintenance {
             try {
                 foreach (var name in managed) { Move(root,backup,name); saved.Push(name); }
                 if (next != null) {
-                    foreach (var name in next.Files.Keys) { Move(stage,root,name); added.Push(name); }
+                    foreach (var name in next.Files.Keys) {
+                        if (retained.Contains(name)) continue;
+                        Move(stage,root,name);
+                        added.Push(name);
+                    }
                     Process.Start(new ProcessStartInfo(Inside(root,Player)) { WorkingDirectory = root, UseShellExecute = false });
                 }
             } catch {
@@ -232,6 +275,8 @@ internal static class Maintenance {
             var command = new[]{"--worker", root, Process.GetCurrentProcess().Id.ToString(), args.Length == 0 ? "0" : args[1]}.Concat(args.Skip(2));
             Process.Start(new ProcessStartInfo(copy,String.Join(" ",command.Select(Quote))) { UseShellExecute = false, WorkingDirectory = dir.FullName });
             return 0;
+        } catch (OperationCanceledException) {
+            return 2;
         } catch (Exception) {
             if (!check) MessageBox.Show("维护未完成。请关闭其他映屿窗口并检查目录权限、签名和文件完整性。若有残留 .cineisle- 备份目录，请保留。", "映屿");
             return 1;

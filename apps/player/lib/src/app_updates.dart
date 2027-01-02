@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'apk_patch.dart';
 import 'release_feed.dart';
 
 const _android = MethodChannel('cineisle/app_management');
@@ -37,6 +38,61 @@ class UpdatePlatform {
     final root = await Directory('${base.path}/cineisle-updates')
         .create(recursive: true);
     return root.createTemp('release-');
+  }
+
+  Future<void> _stopPreflight(File patch) async {
+    try {
+      await File('${patch.path}.cancel').create(exclusive: true);
+    } on FileSystemException {
+      // If the cache is unavailable, wait for a clean helper exit.
+    }
+  }
+
+  Future<File> preparePatch(
+    File patch,
+    AppRelease release,
+    bool Function() cancelled,
+  ) async {
+    if (portable) {
+      // Preflight without moving files. The worker verifies everything again
+      // after the user confirms and the old player has exited.
+      if (cancelled()) throw const UpdateFailure('下载已取消。');
+      Future<void>? stopping;
+      final poll = Timer.periodic(const Duration(milliseconds: 100), (timer) {
+        if (!cancelled()) return;
+        timer.cancel();
+        stopping = _stopPreflight(patch);
+      });
+      try {
+        final check = await Process.run(helper, [
+          '--check',
+          patch.path,
+          '${release.version}',
+        ]);
+        if (check.exitCode == 2 || stopping != null || cancelled()) {
+          throw const UpdateFailure('下载已取消。');
+        }
+        if (check.exitCode != 0) throw const UpdateFailure('增量包校验失败。');
+        return patch;
+      } finally {
+        poll.cancel();
+        await stopping;
+      }
+    }
+    final installed = await _android.invokeMethod<String>('installedApk');
+    if (installed == null) throw const UpdateFailure('当前安装方式不支持增量更新。');
+    final apk = await applyApkPatch(
+      installed: File(installed),
+      patch: patch,
+      target: release.asset!,
+      cancelled: cancelled,
+    );
+    try {
+      await patch.delete();
+    } on FileSystemException {
+      // The installer only receives the rebuilt APK. Cache cleanup can retry.
+    }
+    return apk;
   }
 
   Future<void> launch(
@@ -135,8 +191,8 @@ class AppUpdates extends ChangeNotifier {
     try {
       current = await platform.installed();
       final name = await platform.asset();
-      if (_closed) return;
-      releases = await feed.fetch(name, previews);
+      if (_closed || !available()) return;
+      releases = await feed.fetch(name, previews, installed: current);
     } catch (e) {
       if (!_closed && context.mounted && !onLaunch)
         _message(
@@ -374,6 +430,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       handedOff = false;
   String? message;
   int received = 0;
+  late bool incremental = widget.release.patch != null;
+  bool preparing = false;
+  ReleaseAsset? get downloadAsset =>
+      incremental ? widget.release.patch : widget.release.asset;
+  bool get stopped => !mounted || cancelled || s._closed || !s.available();
   final clock = Stopwatch();
   bool get downloadable =>
       widget.release.asset != null && s.platform.acceptsUpdates;
@@ -403,7 +464,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   }
 
   Future<void> _download() async {
-    if (loading || installing) return;
+    if (loading || installing || !s.available()) return;
     setState(() {
       received = 0;
       loading = true;
@@ -412,19 +473,52 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     });
     Directory? folder;
     try {
-      folder = await s.platform.staging();
-      if (!mounted || cancelled) return;
-      clock
-        ..reset()
-        ..start();
-      var last = 0;
-      final file = await s.feed.download(widget.release.asset!, folder, (n) {
-        if (mounted && clock.elapsedMilliseconds - last >= 150) {
-          last = clock.elapsedMilliseconds;
-          setState(() => received = n);
+      while (!stopped) {
+        folder = await s.platform.staging();
+        if (stopped) return;
+        clock
+          ..reset()
+          ..start();
+        var last = 0;
+        try {
+          final asset = downloadAsset!;
+          var file = await s.feed.download(asset, folder, (n) {
+            if (stopped) throw const UpdateFailure('下载已取消。');
+            if (clock.elapsedMilliseconds - last >= 150) {
+              last = clock.elapsedMilliseconds;
+              setState(() => received = n);
+            }
+          });
+          if (stopped) return;
+          if (incremental) {
+            setState(() {
+              preparing = true;
+              message = '正在校验增量更新…';
+            });
+            file = await s.platform.preparePatch(
+              file,
+              widget.release,
+              () => cancelled = stopped,
+            );
+          }
+          if (stopped) return;
+          package = file;
+          message = null;
+          return;
+        } on Exception {
+          if (stopped) return;
+          if (!incremental) rethrow;
+          await _discard(folder);
+          folder = null;
+          if (stopped) return;
+          setState(() {
+            incremental = false;
+            preparing = false;
+            received = 0;
+            message = '增量包不可用，正在下载完整更新包。';
+          });
         }
-      });
-      if (mounted && !cancelled) package = file;
+      }
     } catch (e) {
       message = e is UpdateFailure ? e.message : '更新包下载失败，请检查网络或磁盘空间。';
     } finally {
@@ -433,7 +527,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       if (mounted)
         setState(() {
           loading = false;
-          if (cancelled) message = '下载已取消。';
+          preparing = false;
+          if (stopped) message = '下载已取消。';
         });
     }
   }
@@ -461,7 +556,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final r = widget.release, asset = r.asset;
+    final r = widget.release, asset = downloadAsset;
     return PopScope(
       canPop: !installing && !loading,
       child: AlertDialog(
@@ -473,9 +568,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                '当前 v${s.current}  ·  ${r.date}${asset == null ? '' : '  ·  ${asset.size}'}',
-              ),
+              Text('当前 v${s.current}  ·  ${r.date}'),
+              if (asset != null && downloadable) ...[
+                const SizedBox(height: 6),
+                Text('${incremental ? '增量更新' : '完整更新'}  ·  ${asset.size}'),
+              ],
               const Divider(height: 26),
               ConstrainedBox(
                 constraints: BoxConstraints(
@@ -490,7 +587,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                       ? '没有适合此设备且含校验信息的安装包。'
                       : '当前副本缺少签名或维护程序，请先手动安装完整的 Windows 正式版。',
                 ),
-              if (loading && asset != null) ...[
+              if (preparing)
+                const LinearProgressIndicator()
+              else if (loading && asset != null) ...[
                 LinearProgressIndicator(value: received / asset.bytes),
                 Text(
                   '${(received * 100 / asset.bytes).toStringAsFixed(1)}% · ${(received / 1024 / clock.elapsedMilliseconds.clamp(1, 1 << 40) * 1000).toStringAsFixed(0)} KB/s',

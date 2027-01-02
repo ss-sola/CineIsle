@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [master]
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
       - '[0-9]*.[0-9]*.[0-9]*'
@@ -24,27 +25,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  master-tag:
+    name: Tag the merged master version
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.create.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Create the major or minor tag without moving any existing tag
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release.py tag-master
+
+  # A tag created with GITHUB_TOKEN does not start another release workflow.
+  # Continue in this run, preserving the Release run number for Android.
   plan:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !github.event.deleted)
+    needs: master-tag
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && !github.event.deleted &&
+         (github.ref_type == 'tag' || needs.master-tag.result == 'success')))
     uses: ./.github/workflows/release-plan.yml
     with:
+      master_tag: ${{ needs.master-tag.outputs.tag || '' }}
       preview_tag: ${{ inputs.preview_tag || '' }}
       verify_signing: ${{ inputs.verify_signing || false }}
 
   builds:
     needs: plan
+    if: "!cancelled() && needs.plan.result == 'success'"
     uses: ./.github/workflows/android-windows.yml
+    with:
+      release_tag: ${{ needs.plan.outputs.tag }}
+
+  apple:
+    needs: plan
+    if: "!cancelled() && needs.plan.result == 'success' && github.event_name == 'push'"
+    uses: ./.github/workflows/apple.yml
     with:
       release_tag: ${{ needs.plan.outputs.tag }}
 
   bundle:
     name: Verify packages and prepare release files
     needs: [plan, builds]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.builds.result == 'success'"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     outputs:
       signed: ${{ steps.sign.outputs.signed }}
       windows_sha256: ${{ steps.windows.outputs.sha256 }}
+      checksums_sha256: ${{ steps.patches.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -64,11 +101,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-        run: python3 scripts/release.py check-tag
+        run: python3 scripts/release.py recheck-tag
       - name: Apply and verify fixed Android signatures
         id: sign
         if: >-
-          (github.event_name == 'push' && github.ref_type == 'tag') ||
+          (github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/master')) ||
           (github.event_name == 'workflow_dispatch' && inputs.verify_signing &&
            github.ref == 'refs/heads/master' && inputs.preview_tag == '')
         env:
@@ -92,6 +129,13 @@ jobs:
           (github.event_name == 'push' || inputs.verify_signing) &&
           (steps.sign.outputs.signed != 'true' || steps.windows.outputs.sha256 == '')
         run: exit 1
+      - name: Generate incremental updates from the last stable release
+        id: patches
+        if: steps.sign.outputs.signed == 'true' && steps.windows.outputs.sha256 != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: python3 -m scripts.release_patches
       - uses: actions/upload-artifact@v7
         with:
           name: CineIsle-Release
@@ -106,7 +150,10 @@ jobs:
   publish:
     name: Publish verified GitHub Release
     needs: [plan, bundle]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.bundle.result == 'success' &&
+      github.event_name == 'push' && !github.event.deleted &&
+      (github.ref_type == 'tag' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -126,5 +173,6 @@ jobs:
           TESTED_COMMIT: ${{ needs.plan.outputs.commit }}
           SIGNED_APKS: ${{ needs.bundle.outputs.signed }}
           SIGNED_WINDOWS_SHA256: ${{ needs.bundle.outputs.windows_sha256 }}
+          BUNDLE_CHECKSUMS_SHA256: ${{ needs.bundle.outputs.checksums_sha256 }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: python3 -I scripts/release.py publish

@@ -59,7 +59,7 @@ class AppController extends CineIsleController {
       saved: saved,
       platform: platform,
       close: close,
-      available: () => !_closed && !_playing && _probe == null,
+      available: () => !_closed && !_playing && !_priority && _probe == null,
       save: (values) => _persist(() => db.setSetting(AppUpdates.key, values)),
     );
     _update();
@@ -1500,6 +1500,7 @@ class AppController extends CineIsleController {
     DownloadPlayback? starting,
   }) {
     _priority = busy;
+    if (busy) updates?.feed.cancel();
     final window = _playerWindow;
     final source = window?.request.sourceId;
     var playing = starting;
