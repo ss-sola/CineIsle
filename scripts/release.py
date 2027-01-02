@@ -214,7 +214,7 @@ def check_name(tags, tag, commit):
     for other in (name, "v" + name):
         if other in tags and (other != tag or tags[other] != commit):
             raise ValueError(f"Version {name} is already tagged")
-    if commit and core(tag)[2] == 0 and any(
+    if commit and "-" not in name and core(tag)[2] == 0 and any(
         sha == commit and "-" not in key and key != tag for key, sha in tags.items()
     ):
         raise ValueError("This master commit already has another stable version")
@@ -233,11 +233,18 @@ def tag_master(api, commit, previous, requested):
     return tag
 
 
-def check_tag(api, tag, commit):
+def check_tag(api, tag, commit, *, allow_dev_advance=False):
     number = core(tag)
     branch = "master" if number[2] == 0 else "dev/master"
-    if head(api, branch) != commit:
-        raise ValueError(f"Release tag {tag} must point at the current {branch} commit")
+    tip = head(api, branch)
+    if tip != commit:
+        if not allow_dev_advance or branch != "dev/master":
+            raise ValueError(f"Release tag {tag} must point at the current {branch} commit")
+        # The plan already checked the exact tip. Only a fast-forward of the
+        # development branch may occur while the tested patch is being built.
+        comparison = api("GET", f"compare/{commit}...{tip}?per_page=1")
+        if comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != commit:
+            raise ValueError("The tested patch is no longer part of dev/master")
     obj = api("GET", f"git/ref/tags/{tag}")["object"]
     while obj["type"] == "tag":  # Annotated tags point to tag objects.
         obj = api("GET", "git/tags/" + obj["sha"])["object"]
@@ -310,7 +317,7 @@ def publish(tag, commit, directory, api=github, signed=False, windows_sha256=Non
     # of the checksum file that travelled in the same archive.
     if windows_sha256 != sha(directory / PLAYER):
         raise ValueError("Windows package differs from the verified signing result")
-    check_tag(api, tag, commit)
+    check_tag(api, tag, commit, allow_dev_advance=True)
     marker = f"<!-- cineisle-release:{commit} -->"
     release = find_release(api, tag)
     if release and not release["draft"]:
@@ -346,7 +353,7 @@ def publish(tag, commit, directory, api=github, signed=False, windows_sha256=Non
             api("POST", f"{endpoint}/assets?name={key}", directory / key)
     if verified_assets() != set(expected):
         raise ValueError("Incomplete release, kept as a draft")
-    check_tag(api, tag, commit)
+    check_tag(api, tag, commit, allow_dev_advance=True)
     result = api("PATCH", endpoint, {"draft": False, "prerelease": prerelease,
                                      "make_latest": "false" if prerelease else "legacy"})
     if result["draft"]:
@@ -378,10 +385,10 @@ if __name__ == "__main__":
         version(tag)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
             print("tag=" + tag, file=output)
-    elif command == "check-tag":
+    elif command in ("check-tag", "recheck-tag"):
         check_push(os.environ["GITHUB_REF"], tag)
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        check_tag(github, tag, commit)
+        check_tag(github, tag, commit, allow_dev_advance=command == "recheck-tag")
     elif command == "set-version":
         set_version(tag)
     elif command == "stage":

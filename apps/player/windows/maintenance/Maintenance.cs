@@ -16,11 +16,26 @@ internal static class Maintenance {
     const long Limit = 1024L * 1024 * 1024;
     static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+    // Only --check may cancel. Never interrupt a live file replacement.
+    static string cancelMarker;
+    static readonly Stopwatch cancelPoll = new Stopwatch();
+    static void CheckCancellation() {
+        if (cancelMarker == null || (cancelPoll.IsRunning && cancelPoll.ElapsedMilliseconds < 50)) return;
+        cancelPoll.Restart();
+        if (File.Exists(cancelMarker)) throw new OperationCanceledException();
+    }
+    sealed class CheckedInput : FileStream {
+        internal CheckedInput(string path) : base(path, FileMode.Open, FileAccess.Read, FileShare.Read) {}
+        public override int Read(byte[] buffer, int offset, int count) {
+            CheckCancellation();
+            return base.Read(buffer, offset, count);
+        }
+    }
     static void Require(bool ok) { if (!ok) throw new InvalidDataException(); }
     static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
     static string Hash(byte[] bytes) { using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(bytes)); }
     static string FileHash(string path) {
-        using (var input = File.OpenRead(path)) using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(input));
+        using (var input = new CheckedInput(path)) using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(input));
     }
     static void NoLink(string path) {
         try { Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0); }
@@ -112,6 +127,7 @@ internal static class Maintenance {
         using (var input = entry.Open()) {
             int n;
             while ((n = input.Read(buf, 0, buf.Length)) > 0) {
+                CheckCancellation();
                 Require((count += n) <= entry.Length);
                 output.Write(buf, 0, n);
             }
@@ -177,6 +193,10 @@ internal static class Maintenance {
         Directory.CreateDirectory(work);
         bool preserve = false;
         try {
+            if (check && args.Length == 2 && args[0].EndsWith(".patch", StringComparison.Ordinal)) {
+                cancelMarker = args[0] + ".cancel";
+                CheckCancellation();
+            }
             var retained = new HashSet<string>(Names);
             var next = args.Length == 0 ? null : Prepare(args[0],args[1],old,stage,retained);
             var managed = new List<string>();
@@ -255,6 +275,8 @@ internal static class Maintenance {
             var command = new[]{"--worker", root, Process.GetCurrentProcess().Id.ToString(), args.Length == 0 ? "0" : args[1]}.Concat(args.Skip(2));
             Process.Start(new ProcessStartInfo(copy,String.Join(" ",command.Select(Quote))) { UseShellExecute = false, WorkingDirectory = dir.FullName });
             return 0;
+        } catch (OperationCanceledException) {
+            return 2;
         } catch (Exception) {
             if (!check) MessageBox.Show("维护未完成。请关闭其他映屿窗口并检查目录权限、签名和文件完整性。若有残留 .cineisle- 备份目录，请保留。", "映屿");
             return 1;

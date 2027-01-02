@@ -193,6 +193,12 @@ class NativeUpdateTest(unittest.TestCase):
                 return subprocess.run([str(helper), "--check", str(file), version], timeout=15).returncode
 
             self.assertEqual(check(new), 0)
+            cancelled = Path(str(delta) + ".cancel")
+            cancelled.touch()
+            self.assertEqual(check(delta), 2)
+            self.assertFalse(list(installed.glob(".cineisle-*")))
+            self.assertEqual((installed / "data/app.so").read_bytes(), b"0.9.7")
+            cancelled.unlink()
             self.assertEqual(check(delta), 0)
             self.assertNotEqual(check(delta, "0.9.9"), 0)
             unchanged.write_bytes(b"user-edited")

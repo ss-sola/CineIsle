@@ -25,6 +25,7 @@ class FakeGitHub:
         self.commit = COMMIT
         self.master = PREVIOUS
         self.dev = COMMIT
+        self.dev_base = PREVIOUS
         self.parents = [PREVIOUS]
         self.tags = {base: PREVIOUS}
         self.published = []
@@ -39,6 +40,9 @@ class FakeGitHub:
                 return {"object": {"type": "commit", "sha": self.master}}
             if path == "git/ref/heads/dev/master":
                 return {"object": {"type": "commit", "sha": self.dev}}
+            if path == f"compare/{COMMIT}...{self.dev}?per_page=1":
+                return {"status": "ahead" if self.dev_base == COMMIT else "diverged",
+                        "merge_base_commit": {"sha": self.dev_base}}
             if path == f"git/commits/{self.master}":
                 return {"parents": [{"sha": sha} for sha in self.parents]}
             if path.startswith("tags?per_page=100&page="):
@@ -109,6 +113,27 @@ class VersionPolicyTest(unittest.TestCase):
         self.assertEqual(self.merge("2.0.0"), "v2.0.0")
         self.api = FakeGitHub()
         self.assertEqual(self.merge("1.5.0"), "v1.5.0")
+
+    def test_master_prerelease_is_not_a_second_stable_tag(self):
+        self.assertEqual(self.merge(), "v1.3.0")
+        r.check_tag(self.api, "v1.3.0-rc.1", COMMIT)
+        with self.assertRaisesRegex(ValueError, "another stable version"):
+            r.check_tag(self.api, "v1.4.0", COMMIT)
+
+    def test_only_a_verified_patch_may_survive_a_dev_fast_forward(self):
+        self.api.dev = "d" * 40
+        self.api.dev_base = COMMIT
+        with self.assertRaisesRegex(ValueError, "current dev/master"):
+            r.check_tag(self.api, "v1.2.3", COMMIT)
+        r.check_tag(self.api, "v1.2.3", COMMIT, allow_dev_advance=True)
+        with self.assertRaisesRegex(ValueError, "current master"):
+            r.check_tag(self.api, "v1.3.0", COMMIT, allow_dev_advance=True)
+        self.api.commit = self.api.dev
+        with self.assertRaisesRegex(ValueError, "tested commit"):
+            r.check_tag(self.api, "v1.2.3", COMMIT, allow_dev_advance=True)
+        self.api.dev_base = PREVIOUS
+        with self.assertRaisesRegex(ValueError, "no longer part"):
+            r.check_tag(self.api, "v1.2.3", COMMIT, allow_dev_advance=True)
 
     def test_master_rejects_wrong_tip_parent_or_conflicting_tags(self):
         with self.assertRaises(ValueError):

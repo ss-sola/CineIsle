@@ -40,6 +40,14 @@ class UpdatePlatform {
     return root.createTemp('release-');
   }
 
+  Future<void> _stopPreflight(File patch) async {
+    try {
+      await File('${patch.path}.cancel').create(exclusive: true);
+    } on FileSystemException {
+      // If the cache is unavailable, wait for a clean helper exit.
+    }
+  }
+
   Future<File> preparePatch(
     File patch,
     AppRelease release,
@@ -48,13 +56,28 @@ class UpdatePlatform {
     if (portable) {
       // Preflight without moving files. The worker verifies everything again
       // after the user confirms and the old player has exited.
-      final check = await Process.run(helper, [
-        '--check',
-        patch.path,
-        '${release.version}',
-      ]);
-      if (check.exitCode != 0) throw const UpdateFailure('增量包校验失败。');
-      return patch;
+      if (cancelled()) throw const UpdateFailure('下载已取消。');
+      Future<void>? stopping;
+      final poll = Timer.periodic(const Duration(milliseconds: 100), (timer) {
+        if (!cancelled()) return;
+        timer.cancel();
+        stopping = _stopPreflight(patch);
+      });
+      try {
+        final check = await Process.run(helper, [
+          '--check',
+          patch.path,
+          '${release.version}',
+        ]);
+        if (check.exitCode == 2 || stopping != null || cancelled()) {
+          throw const UpdateFailure('下载已取消。');
+        }
+        if (check.exitCode != 0) throw const UpdateFailure('增量包校验失败。');
+        return patch;
+      } finally {
+        poll.cancel();
+        await stopping;
+      }
     }
     final installed = await _android.invokeMethod<String>('installedApk');
     if (installed == null) throw const UpdateFailure('当前安装方式不支持增量更新。');
@@ -475,7 +498,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             file = await s.platform.preparePatch(
               file,
               widget.release,
-              () => stopped,
+              () => cancelled = stopped,
             );
           }
           if (stopped) return;

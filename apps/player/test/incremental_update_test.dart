@@ -57,6 +57,7 @@ class _Package extends Fake implements File {
 class _Platform extends UpdatePlatform {
   final folders = <_Folder>[];
   bool invalidBase = false;
+  Completer<void>? checking;
   String? installedName;
   @override
   bool get portable => true;
@@ -77,6 +78,8 @@ class _Platform extends UpdatePlatform {
     AppRelease release,
     bool Function() cancelled,
   ) async {
+    if (checking != null) await checking!.future;
+    if (cancelled()) throw const UpdateFailure('下载已取消。');
     if (invalidBase) throw const UpdateFailure('基线不一致');
     return patch;
   }
@@ -243,4 +246,22 @@ void main() {
     expect(platform.folders.single.discarded, isTrue);
     expect(platform.installedName, isNull);
   });
+
+  testWidgets(
+    'cancel during preflight discards staging without full fallback',
+    (t) async {
+      await open(t);
+      platform.checking = Completer<void>();
+      await t.tap(find.text('立即更新'));
+      await t.pump();
+      expect(find.text('正在校验增量更新…'), findsOneWidget);
+      await t.tap(find.text('取消下载'));
+      platform.checking!.complete();
+      await t.pumpAndSettle();
+      expect(find.text('下载已取消。'), findsOneWidget);
+      expect(feed.names, [_patch]);
+      expect(platform.folders.single.discarded, isTrue);
+      expect(platform.installedName, isNull);
+    },
+  );
 }

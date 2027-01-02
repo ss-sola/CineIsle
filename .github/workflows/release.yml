@@ -101,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-        run: python3 scripts/release.py check-tag
+        run: python3 scripts/release.py recheck-tag
       - name: Apply and verify fixed Android signatures
         id: sign
         if: >-

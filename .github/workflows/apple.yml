@@ -72,7 +72,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 "$GITHUB_WORKSPACE/scripts/release.py" check-tag
+          python3 "$GITHUB_WORKSPACE/scripts/release.py" recheck-tag
           python3 "$GITHUB_WORKSPACE/scripts/release.py" set-version
       - name: Prepare Flutter 3.50.4
         run: |
